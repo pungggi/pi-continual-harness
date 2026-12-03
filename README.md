@@ -647,7 +647,7 @@ implementation on first `propose()`) directly into
 
 ## Status
 
-0.20.x. Requires **pi ≥ 1.2.0** (tool schemas are plain JSON Schema, so pi
+0.25.x. Requires **pi ≥ 1.2.0** (tool schemas are plain JSON Schema, so pi
 1.5's move to `@earendil-works/pi-schema` argument validation needs no
 migration; developed and tested against pi 1.5). Implemented:
 

@@ -1,6 +1,6 @@
 # pi-continual-harness — Manual
 
-**Version 0.8.x · the online self-improvement layer for the [pi](https://pi.dev) coding agent**
+**Version 0.25.x · the online self-improvement layer for the [pi](https://pi.dev) coding agent**
 
 This is the complete reference manual for `pi-continual-harness`. It documents
 every command, tool, config key, file format, and extension point, plus the
