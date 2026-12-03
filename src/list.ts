@@ -126,6 +126,19 @@ function fullRow(i: HarnessItem, opts: ListOptions): string {
   );
 }
 
+/** Numbered item listing shared by the split / adopt / propose-issue
+ *  steering prompts (harness.ts, issues.ts). The format had already drifted
+ *  once (adopt carries full-precision importance because the agent copies it
+ *  verbatim into create deltas — review #25; split rounds to 2). One
+ *  renderer, living with the other item renderers, keeps the layout in
+ *  lockstep. */
+export function formatItemLines(items: HarnessItem[], importance: "raw" | "fixed"): string[] {
+  return items.flatMap((i, n) => [
+    `${n + 1}. [${i.id}] (${i.kind}, importance ${importance === "fixed" ? i.importance.toFixed(2) : i.importance}, ${i.scope === "project" ? `project "${i.project ?? ""}"` : "global"}) ${i.content}`,
+    `   evidence: ${i.evidence}`,
+  ]);
+}
+
 /** Tally `items` by a string key, rendered as "key (n), key (n)".
  *  Shared with tools.ts (the empty-list diagnostics). */
 export function tally<T>(items: T[], key: (i: T) => string): string {

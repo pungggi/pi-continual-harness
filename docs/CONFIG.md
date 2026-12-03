@@ -19,7 +19,8 @@ wizard instead of hand-editing — see the
   "autoRefine": { "enabled": false, "everyTurns": 100, "commit": false, "gate": false, "refineNoOpSkip": 3 },
   "outcomeImportance": { "enabled": false, "bump": 0.03 },
   "trialDecay": { "enabled": false, "everyTurns": 20, "afterDays": 14, "step": 0.05 },
-"checks": { "enabled": false, "timeoutMs": 20000, "maxPerRun": 10 },
+  "checks": { "enabled": false, "timeoutMs": 20000, "maxPerRun": 10 },
+  "issueProposer": { "repos": { "pi-schedule": "pungggi/pi-schedule" }, "refineHint": true },
   "classifier": { "model": "typesafe/jev-latest" },
   "virtualBinding": "virtual"
 }
@@ -189,6 +190,23 @@ keys — `$schema` included — and a `/harness setup` rewrite preserves it.
   Knobs: `timeoutMs` per command (default 20000), `maxPerRun` per refine run
   (default 10, never-checked first, then oldest verdicts). Off by default
   because it spawns subprocesses — opt-in like every autonomous effect.
+- **`issueProposer`**: the **cross-package issue proposer** (0.25.0), with
+  two keys and one invariant.
+  - **`repos`** (default empty): KNOWN TARGETS for
+    `/harness propose-issue`, a map of package name → GitHub `owner/repo` (a
+    full repository URL also works). The agent checks it first when deciding
+    where to file. When it is empty the agent resolves the repository itself
+    (the package's local checkout, `gh repo view`, npm metadata) and asks you
+    if more than one is plausible.
+  - **`refineHint`** (default `true`): appends a short cross-package section
+    to the `/refine` steering prompt. It tells the agent that a finding about a
+    **different package** is an upstream issue, not a local lesson, and to
+    offer `propose-issue` instead of storing a fix here. `false` restores the
+    pre-0.25.0 prompt byte for byte.
+  - **The invariant:** nothing is ever filed without your explicit
+    confirmation. There is **no key that turns asking off**. Filing is an
+    outward action taken from agent-written notes (data, not instructions), so
+    the confirmation is part of the command, not a preference.
 
 > **Removed:** the store-wide `durableScope` config key (deprecated 0.9.0,
 > removed now). Items carry their own scope (`/harness move`), and durable I/O

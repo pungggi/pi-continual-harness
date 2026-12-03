@@ -262,6 +262,15 @@ describe("/harness subcommands warn on invalid flags (no silent fallback)", () =
     expect(out.join("\n")).toMatch(/unexpected argument\(s\): h_2/);
   });
 
+  it("propose-issue takes at most one item id and no flags (no silent fallback)", async () => {
+    expect((await run("propose-issue h_1 h_2")).join("\n")).toMatch(
+      /unexpected argument\(s\): h_2/,
+    );
+    expect((await run("propose-issue --all")).join("\n")).toMatch(
+      /unexpected argument\(s\): --all/,
+    );
+  });
+
   it("move rejects a third positional argument", async () => {
     const out = await run("move h_1 global extra");
     expect(out.join("\n")).toMatch(/unexpected argument\(s\): extra/);

@@ -10,6 +10,9 @@
 //                                         steer the agent to adopt another
 //                                         model's items (copy, not move)
 //   /harness setup [--preset <name>] [--yes]  guided config wizard (issue #22)
+//   /harness propose-issue [id]           steer the agent to draft a GitHub
+//                                         issue on ANOTHER package's repo
+//                                         (ask-first: never files unconfirmed)
 //
 // The command registers getArgumentCompletions so the TUI offers a filtered
 // menu of subcommands (and, one level deeper, flags / item ids / values) as
@@ -31,6 +34,7 @@
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { stat } from "node:fs/promises";
 import { mkdir, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import {
   applyDeltas,
@@ -62,11 +66,12 @@ import { buildCorpus } from "./corpus.js";
 import { buildStatusReport, renderStatusReport } from "./status.js";
 import { getInjectionStats } from "./inject.js";
 import { nextHint } from "./hints.js";
-import { preview, renderListReport, type ListScope } from "./list.js";
+import { formatItemLines, preview, renderListReport, type ListScope } from "./list.js";
 import { buildLessonsDigest } from "./lessons.js";
 import { defaultLayerPaths } from "./durable.js";
 import { runHarnessCheck } from "./checks.js";
 import { handleSetup, PRESET_COMPLETIONS } from "./setup.js";
+import { buildIssuePrompt, crossPackageCandidates, crossPackageRefs } from "./issues.js";
 
 /** One row of the /harness subcommand menu (label = name, value = name). */
 interface CompletionEntry {
@@ -115,6 +120,11 @@ const SUBCOMMANDS: CompletionEntry[] = [
     name: "check",
     description:
       "Run item `check` commands now — any trust class ([id] to run one); records pass/fail as support",
+  },
+  {
+    name: "propose-issue",
+    description:
+      "Steer the agent to draft a GitHub issue for another package ([id]; nothing is filed without your confirmation)",
   },
 ];
 
@@ -270,15 +280,15 @@ function completeFlagValue(
   return null;
 }
 
-/** Positional completion: item ids for keep/drop/move (and the target scope
- *  for move's second positional). Returns null for path/number/free-text
- *  arguments — no menu is better than a wrong one. */
+/** Positional completion: item ids for keep/drop/move/propose-issue (and
+ *  the target scope for move's second positional). Returns null for
+ *  path/number/free-text arguments — no menu is better than a wrong one. */
 function completePositional(
   sub: string,
   last: string,
   before: string[],
 ): ReturnType<typeof filterValues> {
-  if (sub === "keep" || sub === "drop" || sub === "move") {
+  if (sub === "keep" || sub === "drop" || sub === "move" || sub === "propose-issue") {
     const positionals = before.slice(1).filter((t) => !t.startsWith("--"));
     // move takes a second positional: the target scope.
     if (sub === "move") {
@@ -397,6 +407,9 @@ export async function runHarnessCommand(
     case "check":
       await runHarnessCheck(pi, ctx, rest);
       return;
+    case "propose-issue":
+      await handleProposeIssue(pi, ctx, rest);
+      return;
     case "list":
       await handleList(ctx, rest);
       return;
@@ -455,6 +468,7 @@ const ARG_SPECS: Record<string, ArgSpec> = {
   split: {},
   lessons: {},
   check: { maxPositionals: 1, positionalName: "item id" },
+  "propose-issue": { maxPositionals: 1, positionalName: "item id" },
 };
 
 /** Enforce `sub`'s argument grammar: every token must be a known flag, a
@@ -822,16 +836,9 @@ async function handleMove(
   }
 }
 
-/** Numbered item listing shared by the split/adopt steering prompts. The
- *  format had already drifted once (adopt carries full-precision importance
- *  because the agent copies it verbatim into create deltas — review #25;
- *  split rounds to 2). One renderer keeps the layout in lockstep. */
-function formatItemLines(items: HarnessItem[], importance: "raw" | "fixed"): string[] {
-  return items.flatMap((i, n) => [
-    `${n + 1}. [${i.id}] (${i.kind}, importance ${importance === "fixed" ? i.importance.toFixed(2) : i.importance}, ${i.scope === "project" ? `project "${i.project ?? ""}"` : "global"}) ${i.content}`,
-    `   evidence: ${i.evidence}`,
-  ]);
-}
+// formatItemLines (the numbered item listing the split and adopt prompts
+// render with) lives in src/list.ts, next to the other item renderers, so
+// the propose-issue prompt (issues.ts) shares it too.
 
 /** Compose the /harness split steering message: the agent classifies every
  *  active item global-vs-project and applies the classification as ONE
@@ -1131,6 +1138,82 @@ async function handlePushMem(
   pi.sendUserMessage(msg, { deliverAs: "followUp" });
   ctx.ui.notify(
     `Steering agent to persist ${items.length} ${scope}${modelNote} to pi-mem.`,
+    "info",
+  );
+}
+
+/** `/harness propose-issue [id]` (0.25.0) — steer the agent to turn a
+ *  cross-package finding into a GitHub issue draft on the right repository.
+ *  The command itself never files anything and mutates nothing: it sends the
+ *  ask-first prompt (src/issues.ts), and the steered agent shows a draft and
+ *  waits for the user. With an id the user chose the item, cross-package or
+ *  not; without one the candidate heuristic picks (every active item that
+ *  references a path or package outside the cwd). Distinct empty states —
+ *  the emptyListMessage lesson: an empty store, an all-inactive store, and
+ *  "nothing looks cross-package" need different next steps. */
+async function handleProposeIssue(
+  pi: ExtensionAPI,
+  ctx: ExtensionCommandContext,
+  rest: string[],
+): Promise<void> {
+  // The grammar gate (ARG_SPECS) already bounded `rest` to at most one id.
+  const id = rest[0];
+  const items = getState().items;
+  const refs = (item: HarnessItem): string[] =>
+    crossPackageRefs(item, ctx.cwd, { home: homedir() });
+  // KNOWN TARGETS for the prompt (harness.json). The block is optional on the
+  // type because direct/legacy callers build a HarnessConfig by hand.
+  const { issueProposer } = await loadConfig();
+  const repos = issueProposer?.repos ?? {};
+  if (id !== undefined) {
+    // Case-tolerant like /harness check: ids are lowercase, hands are not.
+    const item = items.find((i) => i.id === id || i.id === id.toLowerCase());
+    if (!item) {
+      ctx.ui.notify(`No harness item with id ${id} (ids via /harness list).`, "warning");
+      return;
+    }
+    if (!item.active) {
+      ctx.ui.notify(
+        `[${item.id}] is inactive — reactivate it first (harness_mutate { "op": "update", "id": "${item.id}", "active": true }) or run /harness propose-issue without an id.`,
+        "warning",
+      );
+      return;
+    }
+    pi.sendUserMessage(buildIssuePrompt([item], { cwd: ctx.cwd, repos, explicit: true }), {
+      deliverAs: "followUp",
+    });
+    ctx.ui.notify(
+      `Steering agent to draft a GitHub issue from [${item.id}] — nothing is filed without your confirmation.`,
+      "info",
+    );
+    return;
+  }
+  if (items.length === 0) {
+    ctx.ui.notify(
+      "No harness items yet. Run /refine after a working session (or /harness import) — a lesson about another package can only be proposed once it is stored.",
+      "info",
+    );
+    return;
+  }
+  const candidates = crossPackageCandidates(getState(), ctx.cwd, { home: homedir() });
+  if (candidates.length === 0) {
+    const active = items.filter((i) => i.active).length;
+    ctx.ui.notify(
+      active === 0
+        ? `No active items (${items.length} inactive) — nothing to propose from. Reactivate one (harness_mutate update with active:true) or run /refine.`
+        : `None of the ${active} active item(s) reference a path or package outside ${ctx.cwd}. To steer from one anyway: /harness propose-issue <id> (ids via /harness list).`,
+      "info",
+    );
+    return;
+  }
+  pi.sendUserMessage(buildIssuePrompt(candidates, { cwd: ctx.cwd, repos }), {
+    deliverAs: "followUp",
+  });
+  // The matched references ride along so the user can sanity-check the
+  // heuristic before the agent asks them to confirm a target.
+  const listed = candidates.map((i) => `[${i.id}] (${refs(i).join(", ")})`).join(", ");
+  ctx.ui.notify(
+    `Steering agent to draft GitHub issue(s) from ${candidates.length} cross-package candidate(s): ${listed}. Nothing is filed without your confirmation.`,
     "info",
   );
 }

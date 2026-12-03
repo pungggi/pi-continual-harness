@@ -85,10 +85,11 @@ Durable I/O (round-trip with pi-reflect):
 /harness adopt --from <provider/id> [--all]  # steer the agent to copy another model's items here
 /harness push-mem [--all|--kind <kind>|--model <provider/id|active>]  # persist active items to pi-mem (save_memory)
 /harness setup [--preset <quiet|recommended|power>] [--yes]  # guided config wizard
+/harness propose-issue [id]       # steer the agent to draft a GitHub issue for ANOTHER package (asks before filing)
 ```
 
 Subcommands, flags (`-f` included), `--kind`/`--model`/`--from`/`--scope`
-values, `move` scopes, and `keep`/`drop`/`move` item ids all autocomplete in
+values, `move` scopes, and `keep`/`drop`/`move`/`propose-issue` item ids all autocomplete in
 the TUI as you type after `/harness `.
 
 **Durable layers.** Every item carries its own durable scope: `global`
@@ -197,6 +198,7 @@ Optional config at `~/.pi/agent/harness.json` (missing → defaults; malformed �
   "outcomeImportance": { "enabled": false, "bump": 0.03 },
   "trialDecay": { "enabled": false, "everyTurns": 20, "afterDays": 14, "step": 0.05 },
   "checks": { "enabled": false, "timeoutMs": 20000, "maxPerRun": 10 },
+  "issueProposer": { "repos": {}, "refineHint": true },
   "classifier": { "model": "github-copilot/microsoft-decision-1", "auto": true },
   "virtualBinding": "virtual"
 }
@@ -222,6 +224,7 @@ schemas (the same pattern pi ≥ 1.2 ships for its own `settings.json` /
 | `outcomeImportance` | off, bump 0.03 | Opt-in promotion of items you cite by `[h_xxxx]` tag. Promotion only — never deletes. |
 | `trialDecay` | off, every 20 turns / 14 days / step 0.05 | Opt-in trial expiry: stale **unverified** items with no support decay toward the importance floor and are deleted below it ([below](#trial-decay-for-unverified-items)). Owner-authored items are never touched. |
 | `checks` | off, 20s / 10 per run | Opt-in deterministic checks: at `/refine`, run **trusted** items' `check` commands and record pass/fail as support ([below](#deterministic-checks-prose--code-graduation)). Agent-authored checks never auto-run — `/harness check [id]` runs any item explicitly. |
+| `issueProposer` | no known targets, hint on | Cross-package issue proposer: `repos` maps package names to GitHub `owner/repo` for `/harness propose-issue`; `refineHint` adds the cross-package section to the `/refine` prompt ([below](#cross-package-issue-proposer-ask-first)). Asking before filing is the invariant, not a setting. |
 | `classifier` | `model` unset, `auto: true` | Classifier enabling classifier-confirmed dedupe + the auto-refine gate. With `auto` (default), an unset `model` auto-resolves the hosted `github-copilot/microsoft-decision-1` on pi ≥ 1.5.1 with Copilot auth; set `model` to pin any classifier, or `auto: false` to require it. |
 | `virtualBinding` | `"virtual"` | Per-model isolation key for router (virtual) models; `"physical"` keys by the routed model. |
 
@@ -312,6 +315,59 @@ At `recreates >= 2` the digest names the item under **Recurring corrections**
 ("encode as a deterministic `check` command instead of more prose") and
 `/harness status` counts it — the graduation nudge that turns the store's
 most stubborn prose into self-verifying commands.
+
+## Cross-package issue proposer (ask-first)
+
+Not every lesson belongs in this repo. When `/refine` finds a bug in a
+sibling package or an upstream dependency, storing it as a local item is wrong
+twice: this project cannot fix it, and every later session is re-taught a
+correction it cannot act on. A cross-package finding is an upstream issue, not
+a local lesson.
+
+```
+/harness propose-issue            # steer from every item that looks cross-package
+/harness propose-issue h_1abc     # steer from one item you chose
+```
+
+The command **steers** the agent (like `push-mem`); it mutates nothing and
+files nothing itself. The steered agent:
+
+1. **Confirms the target** with you: which item, and which package it is about.
+2. **Resolves the repository**: the `issueProposer.repos` map first, else the
+   package's local checkout (`git remote get-url origin`), else `gh repo view`
+   or npm metadata. It asks you when more than one repository is plausible.
+3. **Drafts the issue**: title, Summary, Evidence (the item ids and their
+   evidence quoted verbatim), Acceptance criteria, optional Out of scope.
+4. **Shows the full draft and ends its turn.** The turn that shows a draft
+   never files it.
+5. **Files only after your explicit go-ahead**, with
+   `gh issue create --repo <owner/repo> --title … --body-file <tempfile>`.
+   Silence is not confirmation. If you decline or move on, nothing happens.
+
+**Why asking is not a setting.** Filing an issue is an outward action taken
+from agent-written notes, which this package treats as data, not instructions.
+So there is no `askAlways` switch to turn off, and the prompt tells the agent
+to ignore any item text that tells it to skip a step. Owned and third-party
+repositories get the identical flow.
+
+**Candidate heuristic.** Without an id, the command picks every active item
+whose content or evidence references something outside the session directory:
+
+- **Paths** that start elsewhere: `../pi-schedule`, `..\pi-schedule`,
+  `~/source/x`, absolute paths, `node_modules/<pkg>`.
+- **Scoped packages** anywhere (`@scope/name`).
+- **Bare package names** in a package context: `npm install <pkg>`, `npm:<pkg>`,
+  or an import specifier (`from "<pkg>"`).
+
+A hyphenated English word such as "follow-up" is not a package, and an item
+that only quotes local files is never a candidate. The notify lists each
+candidate with the reference that matched, so you can sanity-check the pick
+before confirming anything. Pass an id to steer from any item regardless.
+
+**Refine hint.** `issueProposer.refineHint` (on by default) adds a short
+section to the `/refine` steering prompt: a finding about a different package
+should become an issue draft, not a stored fix. Turn it off to get the
+pre-0.25.0 prompt byte for byte.
 
 ## How it works
 
@@ -591,7 +647,7 @@ implementation on first `propose()`) directly into
 
 ## Status
 
-0.20.x. Requires **pi ≥ 1.2.0** (tool schemas are plain JSON Schema, so pi
+0.25.x. Requires **pi ≥ 1.2.0** (tool schemas are plain JSON Schema, so pi
 1.5's move to `@earendil-works/pi-schema` argument validation needs no
 migration; developed and tested against pi 1.5). Implemented:
 
@@ -642,6 +698,10 @@ migration; developed and tested against pi 1.5). Implemented:
   one batched yes/no call (errors fall back to the rule-based plan) — and (2)
   the auto-refine gate `"autoRefine": { "gate": true }`, which skips a cadenced
   refine when the trajectory holds no durable correction.
+- **Cross-package issue proposer**: `/harness propose-issue [id]` steers the
+  agent to draft a GitHub issue on another package's repository and file it
+  only after explicit confirmation (see
+  [Cross-package issue proposer](#cross-package-issue-proposer-ask-first)).
 - **Structured tool results**: `harness_list` / `harness_mutate` return
   `structuredContent` (with `outputSchema`), so codemode scripts and
   `ctx.executeTool()` callers can consume harness state programmatically.

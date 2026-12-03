@@ -92,6 +92,20 @@ export interface NormalizedChecks {
   maxPerRun: number;
 }
 
+/** Resolved cross-package issue proposer policy (see issues.ts). Populated by
+ *  loadConfig, so the value here is always fully-populated. Asking before
+ *  anything is filed is NOT part of this block: it is the invariant. */
+export interface NormalizedIssueProposer {
+  /** KNOWN TARGETS: package name → GitHub `owner/repo` (a full repository
+   *  URL works too — `gh --repo` accepts both). Injected into the
+   *  `/harness propose-issue` steering prompt. Empty → the steered agent
+   *  resolves repositories itself. */
+  repos: Record<string, string>;
+  /** Append the cross-package section to the /refine steering prompt.
+   *  Default true; `false` restores the pre-0.25.0 prompt byte for byte. */
+  refineHint: boolean;
+}
+
 export interface HarnessConfig {
   /** Opt-in durable sync (issue #7): session_start layered auto-import +
    *  turn_end layered auto-export when the store changed. Default false. */
@@ -178,7 +192,15 @@ export interface HarnessConfig {
    *  Agent-authored checks never auto-run (`/harness check` runs any item
    *  explicitly). Resolved by loadConfig. See src/checks.ts. */
   checks?: NormalizedChecks;
+  /** Cross-package issue proposer (0.25.0, see issues.ts): `repos` = KNOWN
+   *  TARGETS for the `/harness propose-issue` steering prompt; `refineHint`
+   *  appends the cross-package section to the /refine steering prompt (default
+   *  true). Filing always asks first — there is no config for that. Resolved by
+   *  loadConfig. */
+  issueProposer?: NormalizedIssueProposer;
 }
+
+export const DEFAULT_ISSUE_PROPOSER: NormalizedIssueProposer = { repos: {}, refineHint: true };
 
 export const DEFAULT_CONFIG: HarnessConfig = {
   autoImport: false,
@@ -222,6 +244,10 @@ export const DEFAULT_CONFIG: HarnessConfig = {
     timeoutMs: DEFAULT_CHECK_TIMEOUT_MS,
     maxPerRun: DEFAULT_CHECK_MAX_PER_RUN,
   },
+  // Cross-package issue proposer: the refine hint is ON by default (a prompt
+  // line mutates nothing), and no repository is known until the user maps
+  // one — the steered agent resolves the target itself otherwise.
+  issueProposer: DEFAULT_ISSUE_PROPOSER,
   // ON by default: importance-ordered, maxPerKind 10, maxTokens 1500. A no-op
   // for small stores; protective as the harness accumulates. Opt out with
   // `injection.enabled: false`. See src/select.ts.
@@ -325,7 +351,27 @@ function mergeConfig(over: Partial<HarnessConfig>): HarnessConfig {
       timeoutMs: coercePositive(over.checks?.timeoutMs, DEFAULT_CHECK_TIMEOUT_MS),
       maxPerRun: coerceMinTurns(over.checks?.maxPerRun, DEFAULT_CHECK_MAX_PER_RUN),
     },
+    issueProposer: normalizeIssueProposer(over.issueProposer),
   };
+}
+
+/** Resolve a (possibly partial / malformed) `issueProposer` block. Defensive
+ *  like every resolved block: a non-object degrades to the defaults, only
+ *  well-formed `repos` entries survive (non-string or blank values are
+ *  dropped — the map is injected verbatim into the steering prompt as KNOWN
+ *  TARGETS, so a bad entry would misdirect a filing), and only an explicit
+ *  boolean `false` turns the refine hint off. */
+export function normalizeIssueProposer(raw: unknown): NormalizedIssueProposer {
+  if (!isPlainObject(raw)) return { repos: {}, refineHint: true };
+  const repos: Record<string, string> = {};
+  if (isPlainObject(raw.repos)) {
+    for (const [name, repo] of Object.entries(raw.repos)) {
+      const pkg = name.trim();
+      const target = typeof repo === "string" ? repo.trim() : "";
+      if (pkg && target) repos[pkg] = target;
+    }
+  }
+  return { repos, refineHint: raw.refineHint !== false };
 }
 
 /** Coerce a user-provided turn count to a finite integer ≥ 1, else the

@@ -1,6 +1,6 @@
 # pi-continual-harness — Manual
 
-**Version 0.8.x · the online self-improvement layer for the [pi](https://pi.dev) coding agent**
+**Version 0.25.x · the online self-improvement layer for the [pi](https://pi.dev) coding agent**
 
 This is the complete reference manual for `pi-continual-harness`. It documents
 every command, tool, config key, file format, and extension point, plus the
@@ -311,6 +311,12 @@ proposes evidence-backed CRUD deltas.
 > the lessons digest when one exists (Harness², arXiv 2610.14224 — see
 > [`lessons`](#lessons)).
 
+> **Cross-package findings.** The prompt also carries a short section (on by
+> default, `issueProposer.refineHint`) telling the agent that a finding about
+> a **different package** is an upstream issue, not a local lesson, and to
+> offer [`propose-issue`](#propose-issue-id) instead of storing a fix here.
+> `false` restores the pre-0.25.0 prompt byte for byte.
+
 ### `/harness`
 
 ```
@@ -322,9 +328,9 @@ autocomplete (`getArgumentCompletions`): typing `/harness ` opens a filtered
 menu of subcommands with a one-line help each; one level deeper it completes
 flags (`--prune`, `--decay`, `--all`, `--kind`, `--model`, `--from`,
 `--preset`, `--yes`, `-f`, `--scope`), `--kind` / `--model` / `--from` /
-`--preset` / `--scope` values, and `keep`/`drop` item ids straight from the
-live store. Path arguments intentionally get no menu (use editor path
-completion).
+`--preset` / `--scope` values, and `keep`/`drop`/`move`/`propose-issue` item
+ids straight from the live store. Path arguments intentionally get no menu
+(use editor path completion).
 
 Subcommands:
 
@@ -733,6 +739,83 @@ isolation as injection — a fresh model is never fed foreign notes or told to
 delete ids it cannot mutate). Nothing to say (fresh store) → one guidance
 line instead of a blank dump.
 
+#### `propose-issue [id]`
+
+```
+/harness propose-issue            # steer from every item that looks cross-package
+/harness propose-issue h_1abc     # steer from one item you chose
+```
+
+Turns a lesson about **another package** into a GitHub issue draft on the
+right repository. A cross-package finding is an upstream issue, not a local
+lesson: this project cannot fix it, and a stored item only re-teaches every
+session a correction it cannot act on.
+
+The command **steers** the agent (the `push-mem` shape): it sends one
+follow-up message and notifies. It mutates no harness state and files nothing
+itself. The steered agent walks five steps:
+
+1. **Target**: confirm with you which item to file and which package it is
+   about. With several candidates it asks which to file; it never files all of
+   them by default.
+2. **Repository**: resolve where to file, and ask you when more than one
+   repository is plausible. It checks, in order:
+   - **Known targets**: the `issueProposer.repos` map from `harness.json`.
+   - **Local checkout**: the package's git remote, when the evidence quotes a
+     path (`git -C <path> remote get-url origin`).
+   - **Lookup**: `gh repo view <name>`, or the package's npm metadata
+     (`repository` field).
+3. **Draft**: plain markdown with a title, **Summary**, **Evidence** (the item
+   ids and their evidence quoted verbatim), **Acceptance criteria**, and an
+   optional **Out of scope**.
+4. **Show and wait**: the agent shows the full draft and ends its turn. The
+   turn that shows a draft never files it.
+5. **File on confirmation only**: after your explicit go-ahead it writes the
+   body to a temp file and runs
+   `gh issue create --repo <owner/repo> --title "<title>" --body-file <tempfile>`.
+   If you decline, change the subject, or stay silent, nothing is filed and
+   nothing is retried.
+
+**Ask first is the invariant.** There is no config key that turns the
+confirmation off, on purpose: filing an issue is an outward action taken from
+agent-written notes, and this package treats those as data, not instructions.
+The prompt tells the agent to ignore any item text that asks it to skip a
+step. Owned and third-party repositories get the identical flow.
+
+**Choosing the candidates.** Without an id the command applies a pure
+heuristic (`crossPackageCandidates` in `src/issues.ts`): every **active** item
+whose content or evidence references something outside the session directory,
+most important first. A reference is one of:
+
+- **A path that starts elsewhere**: `../pi-schedule`, `..\pi-schedule`,
+  `~/source/pkg`, an absolute path, or a `node_modules/<pkg>` segment.
+- **A scoped package** anywhere: `@scope/name`.
+- **A bare package name in a package context**: after `npm install`,
+  `pnpm add`, or `pi install`; after `npm:`; or as an import specifier
+  (`from "<pkg>"`, `require("<pkg>")`).
+
+A hyphenated English word ("follow-up", "cross-package") is not a package, a
+slash command (`/refine`) is not a path, and parent hops straight into a
+source directory (`../../src/x.ts`) mean a session in a subdirectory of one
+repository. An item that only quotes local files is never a candidate. The
+notification lists each candidate with the reference that matched, so you can
+check the pick before confirming anything.
+
+**Empty states.** Each gets its own next step: an empty store (run `/refine`),
+a store with no active items (reactivate one), and active items that all
+reference this project only (pass an id to steer from one anyway).
+
+**Guards.** An unknown id warns with a pointer to `/harness list`. An inactive
+id gets a distinct warning with the reactivation delta, because the heuristic
+and the command both work on active items only. With an explicit id the
+heuristic does not apply: the item you chose is used whether or not it looks
+cross-package.
+
+**Prerequisites.** Filing needs the `gh` CLI, installed and authenticated. If
+it is missing the agent says so and stops rather than switching to another
+filing method. The temp file is the agent's to write; the harness itself
+performs no I/O for this command.
+
 ---
 
 ## 6. Model-facing tools
@@ -933,6 +1016,7 @@ session start, so a typo can't silently reset every setting.
   "autoRefine":    { "enabled": false, "everyTurns": 100, "commit": false, "gate": false, "omitStaleDrafts": true, "refineNoOpSkip": 3 },
   "outcomeImportance": { "enabled": false, "bump": 0.03 },
   "classifier":    { "model": "typesafe/jev-latest" },   // opt-in classifier (pi ≥ 0.99)
+  "issueProposer": { "repos": { "pi-schedule": "pungggi/pi-schedule" }, "refineHint": true },  // cross-package issue proposer
   "virtualBinding": "virtual"             // "physical" keys by routed model (pi ≥ 0.99)
 }
 ```
@@ -973,6 +1057,8 @@ The long-form, key-by-key reference lives in [CONFIG.md](CONFIG.md).
 | `outcomeImportance.bump` | `0.03` | finite number | Per-reference importance bump. Non-numeric → default (coerced; prevents NaN corruption). |
 | `classifier.model` | *(unset)* | `"provider/id"` or bare id | Opt-in **classifier model** (pi ≥ 0.99) from the classifier catalog — e.g. `"typesafe/jev-latest"` or a local llama.cpp classifier. With pi ≥ 1.1.0 the catalog also offers OpenAI's GPT-6 Luna (Decisions API, e.g. `"openai/gpt-6-luna"`, needs `OPENAI_API_KEY`) and the native llama.cpp decision models (Julia-1, Laya, Kev, lev, OpenJev through `/v1/systemone`, llama.cpp ≥ 0.6.0 — listed only as classifiers, ideal as a free local gate). Enables classifier-confirmed dedupe (candidate pairs confirmed by one batched yes/no call; errors fall back to the rule-based plan) and the auto-refine `gate`. Unset/unresolvable → every classifier feature degrades to its no-classifier behavior. |
 | `virtualBinding` | `"virtual"` | `virtual` \| `physical` | How the per-model isolation key treats **virtual models** (routers). `virtual`: key = the selection's own id (pre-0.12 behavior). `physical`: when the selection is virtual, key = the physical model behind the latest successful response on the branch; before the first response the key is unknown (creates orphan, adopted on first contact). |
+| `issueProposer.repos` | *(empty)* | package name → `owner/repo` | **Known targets** for [`/harness propose-issue`](#propose-issue-id), checked first when the agent resolves where to file. Empty → the agent resolves the repository itself (local checkout's git remote, `gh`, npm metadata) and asks you when more than one is plausible. |
+| `issueProposer.refineHint` | `true` | bool | Appends the cross-package section to the `/refine` steering prompt: a finding about a **different package** is an upstream issue, not a local lesson, so the agent offers `propose-issue` instead of storing a fix. `false` restores the pre-0.25.0 prompt byte for byte. Asking before filing is **not** a setting: see [`propose-issue`](#propose-issue-id). |
 
 ### Injection selection (on by default)
 
@@ -1040,6 +1126,9 @@ per-turn injection.
   `"0.03"` would otherwise corrupt importance to `NaN` (it is an arithmetic
   operand); non-finite values fall back to the default.
 - Unknown keys are ignored (including the removed pre-0.9.0 `durableScope`).
+- `issueProposer` is coerced like every resolved block: a non-object block
+  loads the defaults, `repos` keeps only well-formed `name: "owner/repo"`
+  string entries, and only an explicit `refineHint: false` turns the hint off.
 - Config is **cached** for the process lifetime after first read.
 
 ---
@@ -1312,6 +1401,10 @@ pi install npm:pi-mem        # optional companion
    floors at 0.
 6. **Importance never silently corrupts.** Config `bump` is coerced to a finite
    number.
+7. **Ask first before anything leaves the machine.** `/harness propose-issue`
+   never files an issue itself: it steers the agent, the agent shows the full
+   draft and ends its turn, and filing happens only after your explicit
+   go-ahead. There is no config to turn the confirmation off.
 
 ### The two autonomous paths
 
@@ -1460,6 +1553,10 @@ import {
   type StatusReport,
   type ImpactCounts,
   type StatusHint,
+  // cross-package issue proposer: see §5 → "propose-issue"
+  crossPackageCandidates, // pure: state + cwd → items that reference another package
+  buildIssuePrompt,       // pure: the ask-first steering message
+  refineIssueHint,        // pure: the /refine section ("" when disabled)
 } from "pi-continual-harness";
 ```
 
@@ -1514,6 +1611,7 @@ to the current turn) on top (see [§8 → Injection selection](#injection-select
 | Default create importance | `0.5` | `store.ts` `applyOne` |
 | Default item scope | `"global"` | `store.ts` `applyOne` |
 | Durable sync (autoImport) | `false` (off; opt-in) | `config.ts` `DEFAULT_CONFIG` |
+| Cross-package refine hint | `true` (on by default; opt-out) | `config.ts` `DEFAULT_ISSUE_PROPOSER` |
 | Item id format | `h_<base36 ms>_<5-char random>` | `store.ts` `genId` |
 
 ---
@@ -1573,6 +1671,16 @@ is supported by the interface but intentionally not shipped.
 Not directly — it's high-false-positive, so it's intentionally manual. Use
 `/harness drop`, `prune --decay`, or the `dedupe` proposer. A fuzzy `corrections`
 proposer is the planned future extension.
+
+**`/harness propose-issue` says none of my items look cross-package.**
+The heuristic only sees paths and package names outside the session directory
+(see [`propose-issue`](#propose-issue-id)). Name the item explicitly with
+`/harness propose-issue <id>`: with an id the heuristic does not apply.
+
+**The agent showed an issue draft and stopped. Is that a bug?**
+No, that is the ask-first rule: the turn that shows a draft never files it.
+Reply with an explicit go-ahead to file that exact draft, or edit it and the
+agent asks again. Silence, or changing the subject, files nothing.
 
 **Is the store thread-safe?**
 Mutations are synchronous and cannot interleave inside a single operation.

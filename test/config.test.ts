@@ -5,6 +5,7 @@ import { join } from "node:path";
 import {
   configMalformed,
   DEFAULT_CONFIG,
+  DEFAULT_ISSUE_PROPOSER,
   DEFAULT_REF_BUMP,
   DEFAULT_REFINE_NOOP_SKIP,
   DEFAULT_TRIAL_AFTER_DAYS,
@@ -550,5 +551,82 @@ describe("checks config (deterministic-check runner)", () => {
     );
     const cfg = await loadConfig(file);
     expect(cfg.checks).toEqual({ enabled: true, timeoutMs: 5000, maxPerRun: 3 });
+  });
+});
+
+// ---- issueProposer block (0.25.0) -------------------------------------------
+
+describe("issueProposer config (cross-package issue proposer)", () => {
+  beforeEach(resetConfigCache);
+
+  it("defaults: no known targets, refine hint on", async () => {
+    const cfg = await loadConfig(tempFile());
+    expect(cfg.issueProposer).toEqual({ repos: {}, refineHint: true });
+    expect(cfg.issueProposer).toEqual(DEFAULT_ISSUE_PROPOSER);
+  });
+
+  it("accepts a repos map and turns the hint off with an explicit false", async () => {
+    const file = tempFile();
+    await writeFile(
+      file,
+      JSON.stringify({
+        issueProposer: {
+          repos: { "pi-schedule": "pungggi/pi-schedule", "@eko24ive/pi-ask": "eko24ive/pi-ask" },
+          refineHint: false,
+        },
+      }),
+      "utf8",
+    );
+    const cfg = await loadConfig(file);
+    expect(cfg.issueProposer).toEqual({
+      repos: { "pi-schedule": "pungggi/pi-schedule", "@eko24ive/pi-ask": "eko24ive/pi-ask" },
+      refineHint: false,
+    });
+  });
+
+  it("coerces malformed values back to the defaults (never throws)", async () => {
+    const file = tempFile();
+    await writeFile(
+      file,
+      JSON.stringify({
+        issueProposer: {
+          repos: {
+            "pi-schedule": "pungggi/pi-schedule",
+            " spaced ": "  pungggi/other  ", // trimmed on both sides
+            broken: 42, // non-string value → dropped
+            empty: "", // blank value → dropped
+            "": "pungggi/nothing", // blank name → dropped
+          },
+          refineHint: "no", // non-boolean does not disable a default-on gate
+        },
+      }),
+      "utf8",
+    );
+    const cfg = await loadConfig(file);
+    expect(cfg.issueProposer).toEqual({
+      repos: { "pi-schedule": "pungggi/pi-schedule", spaced: "pungggi/other" },
+      refineHint: true,
+    });
+  });
+
+  it("a non-object block degrades to the defaults", async () => {
+    for (const bogus of [true, "yes", 1, []]) {
+      const file = tempFile();
+      await writeFile(file, JSON.stringify({ issueProposer: bogus }), "utf8");
+      expect((await loadConfig(file)).issueProposer).toEqual({ repos: {}, refineHint: true });
+    }
+  });
+
+  it("has NO key that turns asking off — confirmation is the invariant", async () => {
+    const file = tempFile();
+    await writeFile(
+      file,
+      JSON.stringify({ issueProposer: { askAlways: false, ask: false, autoFile: true } }),
+      "utf8",
+    );
+    const cfg = await loadConfig(file);
+    // Unknown keys inside the block are ignored like unknown top-level keys.
+    expect(cfg.issueProposer).toEqual({ repos: {}, refineHint: true });
+    expect(Object.keys(cfg.issueProposer ?? {})).not.toContain("askAlways");
   });
 });
