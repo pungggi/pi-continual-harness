@@ -8,6 +8,56 @@ Releases are tag-driven (`vX.Y.Z`) and published by GitHub Actions via npm
 Trusted Publishing. This file begins at 0.7.0; earlier releases are recorded in
 the git tags (`git tag -l`) and the [GitHub release history](https://github.com/pungggi/pi-continual-harness/releases).
 
+## [0.25.0] — 2026-12-03
+
+### Added
+
+- **Cross-package issue proposer**: `/harness propose-issue [id]` steers the
+  agent to turn a lesson about ANOTHER package into a GitHub issue draft on
+  the right repository. Why: the refinement loop kept learning things that
+  apply beyond the current repo (a bug in a sibling package, an upstream npm
+  dependency), and the only place to put them was a local harness item. This
+  repo cannot act on such a note, and every later session was re-taught it,
+  so one correction per repo was impossible. A cross-package finding is an
+  upstream issue, not a local lesson.
+- **Ask-first is the invariant**: the steered agent confirms the target,
+  resolves the repository (known targets, then the local checkout's git
+  remote, then `gh repo view` or npm metadata, asking when ambiguous), drafts
+  the issue (Summary, Evidence, Acceptance criteria, optional Out of scope),
+  shows the FULL draft and ends its turn, and runs
+  `gh issue create --repo <owner/repo> --title … --body-file <tempfile>` only
+  after the user's explicit go-ahead. Silence files nothing. There is
+  deliberately no config to turn the confirmation off, and the prompt treats
+  item text as data, not instructions. Owned and third-party repositories get
+  the identical flow.
+- **Candidate heuristic** (`crossPackageCandidates`, pure, in the new
+  `src/issues.ts`): without an id, every active item whose content or
+  evidence references something outside the session directory is a candidate,
+  most important first. A reference is a path that starts elsewhere
+  (`../pkg`, `~/x`, an absolute path, `node_modules/<pkg>`), a scoped package
+  (`@scope/name`), or a bare package name in an install or import context. An
+  item that only quotes local files is never a candidate, and the
+  notification names the matched reference per item. Distinct empty states
+  for an empty store, an all-inactive store, and "nothing looks
+  cross-package".
+- **`issueProposer` config block**: `repos` (package name → `owner/repo`,
+  injected into the prompt as KNOWN TARGETS; empty by default, and no
+  repository is hardcoded anywhere in the source) and `refineHint`
+  (default `true`). Documented in `harness.schema.json`.
+- **Refine hint**: the `/refine` steering prompt gains a short
+  cross-package section (`refineIssueHint`). With `refineHint: false` the
+  prompt is byte-identical to 0.24.0's, pinned by a test.
+- New exports: `crossPackageCandidates`, `crossPackageRefs`,
+  `buildIssuePrompt`, `refineIssueHint`, `GH_ISSUE_CREATE`,
+  `DEFAULT_ISSUE_PROPOSER`.
+
+### Changed
+
+- `formatItemLines` (the numbered item listing shared by the `split` and
+  `adopt` prompts) moved from `src/harness.ts` to `src/list.ts`, next to the
+  other item renderers, so `propose-issue` can share it without an import
+  cycle. Internal move: the prompt text is unchanged.
+
 ## [0.24.0] — 2026-11-19
 
 ### Added
