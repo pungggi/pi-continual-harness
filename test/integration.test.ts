@@ -716,6 +716,7 @@ describe("/harness command", () => {
       "setup",
       "lessons",
       "check",
+      "propose-issue",
     ]);
     for (const i of items) {
       expect(i.label).toBe(i.value); // label mirrors the subcommand name
@@ -733,6 +734,7 @@ describe("/harness command", () => {
     expect(((await complete("P")) as Array<{ value: string }>).map((i) => i.value)).toEqual([
       "prune",
       "push-mem",
+      "propose-issue",
     ]);
     expect(await complete("nope")).toBeNull();
   });
