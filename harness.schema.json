@@ -153,6 +153,24 @@
         }
       }
     },
+    "issueProposer": {
+      "type": "object",
+      "description": "Cross-package issue proposer (/harness propose-issue and the /refine hint). Asking before anything is filed is the invariant, not a setting: this block has no key that turns confirmation off.",
+      "additionalProperties": true,
+      "properties": {
+        "repos": {
+          "type": "object",
+          "description": "KNOWN TARGETS: package name → GitHub owner/repo (a full repository URL also works). Injected into the /harness propose-issue steering prompt and checked first when the agent resolves where to file. Absent or empty: the agent resolves the repository itself (local checkout's git remote, gh, npm metadata) and asks you when ambiguous.",
+          "additionalProperties": { "type": "string" },
+          "examples": [{ "lodash": "lodash/lodash", "@babel/core": "babel/babel" }]
+        },
+        "refineHint": {
+          "type": "boolean",
+          "default": true,
+          "description": "Append the cross-package section to the /refine steering prompt: a finding about a DIFFERENT package is an upstream issue, not a local lesson. false restores the pre-0.25.0 prompt byte for byte."
+        }
+      }
+    },
     "injection": {
       "type": "object",
       "description": "Selection policy for WHAT gets surfaced in the system block each provider request.",
