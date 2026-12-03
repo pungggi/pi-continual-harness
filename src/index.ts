@@ -63,7 +63,7 @@ export {
   type RefineRun,
 } from "./lessons.js";
 export { mergeSupport, renderSupport, parseSupport } from "./store.js";
-export { DEFAULT_REFINE_NOOP_SKIP } from "./config.js";
+export { DEFAULT_ISSUE_PROPOSER, DEFAULT_REFINE_NOOP_SKIP } from "./config.js";
 
 // Calibration corpus exporter (pi-reflex contract §4, formerly pi-jev). Re-exported so companion
 // packages can build corpora from exported session branches without reaching
@@ -202,6 +202,20 @@ export {
 // source selection. Re-exported for tests and companion packages without
 // reaching into internal paths.
 export { ADOPT_BATCH_CAP, buildAdoptPrompt, selectAdoptSource } from "./harness.js";
+
+// Cross-package issue proposer (0.25.0, issues.ts): pure candidate detection
+// (paths + packages outside the cwd), the ask-first steering prompt, and the
+// /refine hint. Re-exported for tests and companion packages without reaching
+// into internal paths. Filing always asks first — no export changes that.
+export {
+  GH_ISSUE_CREATE,
+  buildIssuePrompt,
+  crossPackageCandidates,
+  crossPackageRefs,
+  refineIssueHint,
+  type CandidateOptions,
+  type IssuePromptOptions,
+} from "./issues.js";
 
 // Trial decay (the expiry half of the provenance trust boundary): the pure
 // planner + eligibility predicates, so companions and tests reuse the exact

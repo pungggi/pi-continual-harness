@@ -24,6 +24,9 @@ export default defineConfig({
         "src/cadence.ts": { statements: 100 },
         "src/vmodel.ts": { statements: 100 },
         "src/decay.ts": { statements: 100 },
+        // 0.25.0: the cross-package candidate heuristic + the ask-first prompt
+        // are advertised as pure — same bar.
+        "src/issues.ts": { statements: 100 },
       },
     },
   },

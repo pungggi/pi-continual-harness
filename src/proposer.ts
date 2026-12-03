@@ -30,6 +30,7 @@
 import type { Delta, HarnessItem, HarnessState } from "./types.js";
 import type { HarnessConfig } from "./config.js";
 import type { ClassifyFn } from "./classify.js";
+import { refineIssueHint } from "./issues.js";
 import { mergeSupport } from "./store.js";
 
 /** Options for the one-shot model completion injected into ProposeInput. */
@@ -131,8 +132,18 @@ export interface DeltaProposer {
  *  domains — and one DOMAIN-SPECIFIC candidate per task; the ablation shows
  *  scoping is load-bearing). Our translation: every create must declare which
  *  kind it is, and the durable layer follows from it — invariant → global,
- *  domain → project. Exported for tests. */
-export function buildSteeringPrompt(evidence: string, lookback: number, lessons?: string): string {
+ *  domain → project. Exported for tests.
+ *
+ *  @param lessons - the evidence-gated lessons digest (""/undefined = none).
+ *  @param issueHint - the cross-package section (refineIssueHint, issues.ts);
+ *  ""/undefined appends nothing, which keeps the prompt byte-identical to the
+ *  pre-0.25.0 text when `issueProposer.refineHint` is off. */
+export function buildSteeringPrompt(
+  evidence: string,
+  lookback: number,
+  lessons?: string,
+  issueHint?: string,
+): string {
   const scoped = [
     "Classify every proposal by scope before creating it:",
     '- INVARIANT (cross-domain agentic behavior — planning, tool use, context management, delegation): create with scope "global".',
@@ -154,17 +165,23 @@ export function buildSteeringPrompt(evidence: string, lookback: number, lessons?
     "Constraints: never rewrite the whole store; ground every change in evidence; if nothing durable is worth recording, say so and do nothing.",
     'Evidence must point at the trajectory itself — a command, a path, a verbatim line, an error — never self-reported success ("worked perfectly" with nothing quoted is not evidence).',
     ...(lessons ? ["", lessons] : []),
+    ...(issueHint ? ["", issueHint] : []),
     "",
     "## Trajectory evidence",
     evidence,
   ].join("\n");
 }
 
-/** Default proposer: delegates reasoning to the agent via a steering message. */
+/** Default proposer: delegates reasoning to the agent via a steering message.
+ *  The cross-package section rides along when `issueProposer.refineHint` is
+ *  on (the default) and the config was passed in — a direct call without a
+ *  config appends it too, since "on unless explicitly off" is the default. */
 export const steeringProposer: DeltaProposer = {
   name: "steering",
-  async propose({ evidence, lookback, lessons }): Promise<ProposeResult> {
-    return { steeringMessage: buildSteeringPrompt(evidence, lookback, lessons) };
+  async propose({ evidence, lookback, lessons, config }): Promise<ProposeResult> {
+    return {
+      steeringMessage: buildSteeringPrompt(evidence, lookback, lessons, refineIssueHint(config)),
+    };
   },
 };
 
