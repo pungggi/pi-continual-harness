@@ -8,6 +8,34 @@ Releases are tag-driven (`vX.Y.Z`) and published by GitHub Actions via npm
 Trusted Publishing. This file begins at 0.7.0; earlier releases are recorded in
 the git tags (`git tag -l`) and the [GitHub release history](https://github.com/pungggi/pi-continual-harness/releases).
 
+## [Unreleased]
+
+### Changed
+
+- **Leaner model-facing tool declarations.** Pi sends each active tool's name,
+  description and parameter schema on every provider request, so this text is
+  a fixed per-request cost. The descriptions of `harness_mutate` and
+  `harness_list` are tightened; the JSON schema types and every behavior are
+  unchanged. Declared size drops from 781 to 665 tokens for `harness_mutate`
+  and from 169 to 141 for `harness_list` (Pi's estimator, chars / 3.5,
+  including the codemode line Pi appends), 144 fewer tokens on every request.
+  Context: of `harness_mutate`'s 651 parameter tokens, 360 were structural JSON
+  and only 291 were field descriptions. The three fields the server stamps
+  itself (`support`, `ownerModel`, `provenance`) were never part of the
+  model-facing schema. A flat delta schema would save another 120–185 tokens,
+  but it turns the schema-level rejection of an invalid delta into a generic
+  `anyOf` failure or a tool rejection, and nested `anyOf` + `const` is
+  unverified on constrained-sampling providers. That is left as an owner
+  decision, not taken here.
+
+### Added
+
+- **Prompt-cost readout and guard.** `scripts/measure-tool-schema.mjs` prints
+  the declared size of both tools the way Pi estimates a request (sibling of
+  `scripts/measure-imports.mjs`). `test/schemas.test.ts` pins a ceiling per
+  tool (670 / 130 tokens, about 5 % headroom) and that the server-only fields
+  are not described as caller-settable.
+
 ## [0.25.0] — 2026-12-03
 
 ### Added

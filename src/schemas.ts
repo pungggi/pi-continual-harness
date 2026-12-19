@@ -67,21 +67,22 @@ const CreateShape = {
     evidence: {
       type: "string",
       maxLength: MAX_EVIDENCE_CHARS,
-      description: "Why this belongs in the harness state, grounded in trajectory evidence.",
+      description: "Why this belongs here, grounded in trajectory evidence.",
     },
     importance: { type: "number", minimum: 0, maximum: 1 },
     // ownerModel is intentionally NOT exposed to the model: it is stamped
     // server-side from the active model so items bind to the model driving the
-    // turn without the agent having to (or being able to) name it.
+    // turn without the agent having to (or being able to) name it. So are
+    // `support` and `provenance` (stamped by the writing surface, see tools.ts).
     scope: stringEnum(["global", "project"], {
       description:
-        'Durable-layer scope (default global). "project" binds the item to this session\'s project file (slug stamped server-side). Normally managed via /harness move or /harness split — set directly only when a new item is clearly project-specific.',
+        'Scope: "global" (default) or "project", which binds the item to this session\'s project file. Set "project" only for clearly project-specific items.',
     }),
     check: {
       type: "string",
       maxLength: MAX_CHECK_CHARS,
       description:
-        "Optional shell command whose exit code deterministically verifies this item (exit 0 = holds). One line, e.g. 'npm run typecheck' or 'grep -q useCallback src/hooks.ts'. Auto-runs at /refine only for owner-trusted items; agent-proposed checks run only via /harness check.",
+        "Optional one-line shell command verifying this item (exit 0 = holds), e.g. 'npm run typecheck'. Auto-runs at /refine only once owner-trusted; until then only via /harness check.",
     },
   },
   required: ["op", "kind", "content", "evidence"],
@@ -91,20 +92,20 @@ const UpdateShape = {
   type: "object",
   properties: {
     op: { const: "update", type: "string" },
-    id: { type: "string", description: "Existing item id, e.g. h_..." },
+    id: { type: "string", description: "Id of an existing item." },
     content: { type: "string", maxLength: MAX_CONTENT_CHARS },
     evidence: { type: "string", maxLength: MAX_EVIDENCE_CHARS },
     importance: { type: "number", minimum: 0, maximum: 1 },
     active: { type: "boolean" },
     scope: stringEnum(["global", "project"], {
       description:
-        "Move the item between durable layers (global file vs this session's project file). Use during a /harness split classification; leave unchanged otherwise.",
+        "Move the item to another durable layer (global file or this session's project file); only during a /harness split classification, otherwise omit.",
     }),
     check: {
       type: "string",
       maxLength: MAX_CHECK_CHARS,
       description:
-        'Verification command (replace semantics; empty string "" clears it). Writing a check from the agent surface re-marks the item agent-authored (unverified), since a check is executable content.',
+        'Replaces the check command ("" clears it). Writing one re-marks the item agent-authored (unverified).',
     },
   },
   required: ["op", "id"],
@@ -207,8 +208,7 @@ const ListParams = {
     kind: stringEnum(KIND_VALUES),
     model: {
       type: "string",
-      description:
-        "Filter by owner model as provider/id. Omit = the active model items; use * for all models.",
+      description: "Owner model as provider/id; omit = the active model; * = all models.",
     },
   },
 };
@@ -258,7 +258,7 @@ export function harnessListTool(
     name: "harness_list",
     label: "List harness state",
     description:
-      "List items in the Continual Harness state (self-improved prompt notes, memory, skill descriptions, sub-agent specs). Optionally filter by kind. (/harness list is the human-facing TUI view: compact rows + durable-scope filters.)",
+      "List items in the Continual Harness state (self-improved prompt notes, memory, skill descriptions, sub-agent specs), optionally by kind and owner model.",
     promptSnippet: "Read Continual Harness self-improvement state",
     promptGuidelines: [
       "Call harness_list before proposing changes so you operate on current state.",
@@ -278,7 +278,7 @@ export function harnessMutateTool(
     name: "harness_mutate",
     label: "Mutate harness state",
     description:
-      "Apply a batch of structured CRUD deltas to the Continual Harness state. Each create requires evidence grounded in trajectory. Prefer many small surgical deltas over wholesale rewrites. Items you create or rewrite are stamped agent-authored (unverified) server-side; provenance is not model-controllable.",
+      "Apply structured CRUD deltas to the Continual Harness state; each create needs trajectory evidence. Items you create or rewrite are stamped agent-authored (unverified); provenance is server-set.",
     promptSnippet: "Propose evidence-backed CRUD deltas to self-improvement state",
     promptGuidelines: [
       "Use harness_mutate during /refine or when you notice a durable, reusable correction. Ground every create in evidence. Prefer small surgical deltas.",

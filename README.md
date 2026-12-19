@@ -135,6 +135,13 @@ tags on property comments — `importance` shows `@minimum 0 @maximum 1`, the
 batch cap shows `@maxItems 20` — because the tool schemas already declare
 them. Scripts see the limits without the descriptions repeating them.
 
+Both declarations have a **prompt-cost budget**: Pi sends the name,
+description and parameter schema of every active tool on every request, so
+the text is paid on each turn. `harness_mutate` is capped at 670 estimated
+tokens and `harness_list` at 130 (pinned in `test/schemas.test.ts`; measured
+637 and 120). `npm run build && node scripts/measure-tool-schema.mjs` prints
+the current numbers.
+
 Active items are injected into the system prompt each turn as a structured
 block, appended to (never replacing) the base prompt.
 

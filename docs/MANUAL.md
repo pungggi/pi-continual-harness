@@ -900,6 +900,28 @@ codemode scripts and `ctx.executeTool()` callers get the JSON instead of the
 text; the model still sees the text content. Every call persists a
 `harness-state` snapshot → `/tree` rollback covers it.
 
+**Prompt cost.** Pi declares the name, description and parameter schema of
+every active tool on every provider request, so both declarations have a
+budget, pinned in [`test/schemas.test.ts`](../test/schemas.test.ts):
+
+- **`harness_mutate`**: ceiling 670 estimated tokens (637 measured).
+- **`harness_list`**: ceiling 130 estimated tokens (120 measured).
+
+The estimate is Pi's own (characters / 3.5). This keeps the package's share
+of the request small as the store and the tool list grow.
+
+```bash
+npm run build && node scripts/measure-tool-schema.mjs
+```
+
+The script prints the declared size per tool, including the codemode line Pi
+appends to each description at request time (`Codemode: tools.<name>(args)
+resolves to …`).
+
+Fields the server stamps itself (`ownerModel`, `support`, `provenance`) are
+not part of the model-facing schema. Describing them would spend prompt tokens
+on inputs that can only be stripped; a test pins that they stay out.
+
 ---
 
 ## 7. The durable file format (layers)
