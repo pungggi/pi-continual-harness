@@ -19,10 +19,11 @@ import {
   MAX_REASON_CHARS,
 } from "../src/schemas.js";
 
-// The historical TypeBox definitions, copied verbatim from the pre-#36
-// tools.ts (which itself mirrored pi-ai's StringEnum helper) — extended with
-// the length caps (maxLength) and the MAX_DELTAS cap the shipped schemas now
-// declare.
+// The historical TypeBox definitions, copied from the pre-#36 tools.ts (which
+// itself mirrored pi-ai's StringEnum helper) — extended with the length caps
+// (maxLength) and the MAX_DELTAS cap the shipped schemas now declare, and with
+// the description text kept in sync with src/schemas.ts (tightened 2026-12-19
+// for prompt cost; see "prompt cost of the model-facing tools" below).
 function StringEnum<T extends readonly string[]>(values: T, options?: { description?: string }) {
   return Type.Unsafe<T[number]>({
     type: "string",
@@ -40,27 +41,27 @@ const CreateShape = Type.Object({
   }),
   evidence: Type.String({
     maxLength: MAX_EVIDENCE_CHARS,
-    description: "Why this belongs in the harness state, grounded in trajectory evidence.",
+    description: "Why this belongs here, grounded in trajectory evidence.",
   }),
   importance: Type.Optional(Type.Number({ minimum: 0, maximum: 1 })),
   scope: Type.Optional(
     StringEnum(["global", "project"], {
       description:
-        'Durable-layer scope (default global). "project" binds the item to this session\'s project file (slug stamped server-side). Normally managed via /harness move or /harness split — set directly only when a new item is clearly project-specific.',
+        'Scope: "global" (default) or "project", which binds the item to this session\'s project file. Set "project" only for clearly project-specific items.',
     }),
   ),
   check: Type.Optional(
     Type.String({
       maxLength: MAX_CHECK_CHARS,
       description:
-        "Optional shell command whose exit code deterministically verifies this item (exit 0 = holds). One line, e.g. 'npm run typecheck' or 'grep -q useCallback src/hooks.ts'. Auto-runs at /refine only for owner-trusted items; agent-proposed checks run only via /harness check.",
+        "Optional one-line shell command verifying this item (exit 0 = holds), e.g. 'npm run typecheck'. Auto-runs at /refine only once owner-trusted; until then only via /harness check.",
     }),
   ),
 });
 
 const UpdateShape = Type.Object({
   op: Type.Literal("update"),
-  id: Type.String({ description: "Existing item id, e.g. h_..." }),
+  id: Type.String({ description: "Id of an existing item." }),
   content: Type.Optional(Type.String({ maxLength: MAX_CONTENT_CHARS })),
   evidence: Type.Optional(Type.String({ maxLength: MAX_EVIDENCE_CHARS })),
   importance: Type.Optional(Type.Number({ minimum: 0, maximum: 1 })),
@@ -68,14 +69,14 @@ const UpdateShape = Type.Object({
   scope: Type.Optional(
     StringEnum(["global", "project"], {
       description:
-        "Move the item between durable layers (global file vs this session's project file). Use during a /harness split classification; leave unchanged otherwise.",
+        "Move the item to another durable layer (global file or this session's project file); only during a /harness split classification, otherwise omit.",
     }),
   ),
   check: Type.Optional(
     Type.String({
       maxLength: MAX_CHECK_CHARS,
       description:
-        'Verification command (replace semantics; empty string "" clears it). Writing a check from the agent surface re-marks the item agent-authored (unverified), since a check is executable content.',
+        'Replaces the check command ("" clears it). Writing one re-marks the item agent-authored (unverified).',
     }),
   ),
 });
@@ -146,8 +147,7 @@ const ListParams = Type.Object({
   kind: Type.Optional(StringEnum(KIND_VALUES)),
   model: Type.Optional(
     Type.String({
-      description:
-        "Filter by owner model as provider/id. Omit = the active model items; use * for all models.",
+      description: "Owner model as provider/id; omit = the active model; * = all models.",
     }),
   ),
 });
@@ -278,5 +278,52 @@ describe("pi-schema tool-argument validation (pi 1.5)", () => {
     expect(list.parse({}).ok).toBe(true);
     expect(list.parse({ kind: "memory", model: "anthropic/claude-sonnet-4" }).ok).toBe(true);
     expect(list.parse({ kind: "bogus" }).ok).toBe(false);
+  });
+});
+
+// Prompt cost (2026-12-19): Pi declares { name, description, parameters } of
+// every active tool on EVERY provider request, so this text is a fixed
+// per-request cost of the package. The two tools are "kept lean for prompt
+// economy" (tools.ts header); these tests pin that instead of leaving it to
+// convention. `npm run build && node scripts/measure-tool-schema.mjs` prints
+// the numbers, including the codemode suffix line Pi appends at request time.
+
+/** Pi's estimator (pi-ai estimate.js): characters / 3.5, rounded up. */
+function declaredTokens(tool: { name: string; description?: string; parameters: object }): number {
+  const declared = {
+    name: tool.name,
+    description: tool.description,
+    parameters: tool.parameters,
+  };
+  return Math.ceil(JSON.stringify(declared).length / 3.5);
+}
+
+describe("prompt cost of the model-facing tools", () => {
+  // Measured after the schema-text diet: 637 and 120 tokens (0.25.0 shipped
+  // 754 and 148). The ceilings leave ~5 % headroom; wording that costs more
+  // must raise a number here on purpose — or cut elsewhere first.
+  const CEILING = { harness_mutate: 670, harness_list: 130 } as const;
+
+  it("harness_mutate stays within its declaration budget", () => {
+    expect(declaredTokens(harnessMutateTool(stub))).toBeLessThanOrEqual(CEILING.harness_mutate);
+  });
+
+  it("harness_list stays within its declaration budget", () => {
+    expect(declaredTokens(harnessListTool(stub))).toBeLessThanOrEqual(CEILING.harness_list);
+  });
+
+  it("server-only fields are not described as caller-settable", () => {
+    // executeHarnessMutate strips support/ownerModel/provenance from incoming
+    // deltas (tools.ts): they are stamped by the writing surface, never taken
+    // from the model. Describing them in the model-facing schema would spend
+    // prompt tokens on inputs that can only be dropped.
+    const tool = harnessMutateTool(stub);
+    const declared = JSON.stringify(tool.parameters);
+    for (const field of ["support", "ownerModel", "provenance"]) {
+      expect(declared).not.toContain(field); // neither a property nor a mention
+    }
+    expect(tool.description).not.toMatch(/\b(support|ownerModel)\b/);
+    // provenance may be named only to say the model cannot set it
+    expect(tool.description).toMatch(/provenance is (server-set|not model-controllable)/);
   });
 });
