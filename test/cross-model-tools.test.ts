@@ -1238,6 +1238,10 @@ describe("/harness share — registration, completions, command description (iss
  *  it was given to `seen`. */
 const CREATOR = "xtools-creator";
 
+/** A direct-apply proposer that maintains (update + delete + create) the
+ *  store in one batch — the shape the audit actor is recorded for (L7). */
+const MAINTAINER = "xtools-maintainer";
+
 function captureCreator(): { lessons: string[] } {
   const seen = { lessons: [] as string[] };
   registerProposer({
@@ -1317,6 +1321,78 @@ describe("/refine — crossModel pass-through (issue #51)", () => {
     seen = await refineWithCreator();
     expect(seen.lessons[0]).not.toContain("h_shared");
     expect(seen.lessons[0]).toContain("[h_mine] (kept 1×)");
+  });
+
+  // Review L7 (issue #51): the entry of a direct-apply batch names its actor
+  // like a harness_mutate batch does — the acting model was always known here.
+  it("a direct-apply batch records the acting model as the entry's actor, and gates nothing", async () => {
+    reconstruct([
+      stateEntry([
+        item({ id: "h_theirs", kind: "prompt", content: "foreign note", ownerModel: GLM_53 }),
+        item({ id: "h_gone", kind: "prompt", content: "stale note", ownerModel: GLM_53 }),
+      ]),
+    ]);
+    registerProposer({
+      name: MAINTAINER,
+      async propose() {
+        return {
+          deltas: [
+            {
+              delta: { op: "update", id: "h_theirs", content: "fixed note" },
+              rationale: "stale wording",
+            },
+            { delta: { op: "delete", id: "h_gone", reason: "wrong" }, rationale: "wrong" },
+            {
+              delta: { op: "create", kind: "memory", content: "new note", evidence: "e" },
+              rationale: "missing fact",
+            },
+          ],
+        };
+      },
+    });
+    const { pi, entries, ctx } = makeFakePi([]);
+    // The fake ctx's model is test/main; the items belong to glm-5.3.
+    await runRefine(pi, ctx() as unknown as ExtensionContext, { proposer: MAINTAINER });
+    const state = entries.filter((e) => e.customType === STATE_ENTRY);
+    expect(state).toHaveLength(1);
+    expect((state[0]!.data as { mutation?: MutationAudit }).mutation).toEqual({
+      actor: "test/main",
+      ops: [
+        { op: "update", id: "h_theirs", owner: GLM_53, audience: "model" },
+        { op: "delete", id: "h_gone", owner: GLM_53, audience: "model" },
+        {
+          op: "create",
+          id: getState().items.find((i) => i.content === "new note")!.id,
+          owner: "test/main",
+          audience: "model",
+        },
+      ],
+    });
+    // The actor is a record, not a gate (strictOwnership stays off): the
+    // foreign update and delete landed, the create is stamped to the actor.
+    expect(getState().items.map((i) => [i.id, i.content, i.ownerModel])).toEqual([
+      ["h_theirs", "fixed note", GLM_53],
+      [getState().items[1]!.id, "new note", "test/main"],
+    ]);
+  });
+
+  it("the entry carries no actor when no model is known (a router selection not yet routed under physical binding)", async () => {
+    await useConfig({ virtualBinding: "physical" });
+    const { pi, entries, ctx } = makeFakePi([]);
+    captureCreator();
+    const router = {
+      ...ctx(),
+      model: { provider: "openai-codex", id: "auto", api: "pi-virtual" },
+    } as unknown as ExtensionContext;
+    await runRefine(pi, router, { proposer: CREATOR });
+    const state = entries.filter((e) => e.customType === STATE_ENTRY);
+    expect(state).toHaveLength(1);
+    const mutation = (state[0]!.data as { mutation?: MutationAudit }).mutation;
+    expect("actor" in (mutation ?? {})).toBe(false);
+    // No model known: the create is an orphan, as before.
+    expect(mutation).toEqual({
+      ops: [{ op: "create", id: getState().items[0]!.id, owner: "", audience: "model" }],
+    });
   });
 });
 

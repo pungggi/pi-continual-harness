@@ -177,7 +177,8 @@ async function buildProposeInput(
       : config;
   // The actor model (virtualBinding-aware): stamps direct-apply creates AND
   // scopes the lessons digest (per-model isolation applies to what the
-  // improver is told, not just what it is shown — review r4341960955).
+  // improver is told, not just what it is shown — review r4341960955). It is
+  // also the actor recorded on every direct-apply batch (applyProposedDeltas).
   const branch = branchEntries(ctx);
   const ownerKey = resolveBindingKey(ctx.model, branch, config.virtualBinding);
   // Harnessing-level recursion (Harness² arXiv 2610.14224): the improvement
@@ -215,7 +216,13 @@ async function buildProposeInput(
  *  state before throwing, so we surface the failure as an audited no-op
  *  rather than crashing /refine. Creates are stamped with the active model so
  *  proposer-authored notes bind to the model driving the turn (the steering
- *  path is stamped in the harness_mutate tool instead).
+ *  path is stamped in the harness_mutate tool instead). That same model is
+ *  the batch's audit ACTOR: the harness-state entry's `mutation.actor` names
+ *  which model's /refine produced the batch, exactly as it does for a
+ *  harness_mutate call (review L7 — the record used to name no one here,
+ *  although the acting model was known). The actor gates nothing:
+ *  `strictOwnership` stays off, so a proposer may still maintain any model's
+ *  item, and creates already carry an explicit ownerModel.
  *  `crossModel` is the config's resolved block: a create that omits
  *  `audience` gets ITS default, like every other create (see the opts below). */
 function applyProposedDeltas(
@@ -235,7 +242,9 @@ function applyProposedDeltas(
           : delta;
       }),
       makePersist(pi),
-      undefined,
+      // The actor: recorded on the entry (see above), never a gate — the opts
+      // below carry no strictOwnership. Undefined when no model is known.
+      ownerKey,
       // Proposer-authored writes are agent content: stamp creates AND content
       // rewrites "agent" so they render unverified and lose budget contention
       // to trusted (owner) items. Same trust boundary as the harness_mutate
