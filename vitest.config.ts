@@ -27,6 +27,9 @@ export default defineConfig({
         // 0.25.0: the cross-package candidate heuristic + the ask-first prompt
         // are advertised as pure — same bar.
         "src/issues.ts": { statements: 100 },
+        // Issue #51: the audience predicates are the one visibility rule every
+        // surface shares — same bar.
+        "src/audience.ts": { statements: 100 },
       },
     },
   },

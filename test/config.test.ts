@@ -5,6 +5,7 @@ import { join } from "node:path";
 import {
   configMalformed,
   DEFAULT_CONFIG,
+  DEFAULT_CROSS_MODEL,
   DEFAULT_ISSUE_PROPOSER,
   DEFAULT_REF_BUMP,
   DEFAULT_REFINE_NOOP_SKIP,
@@ -628,5 +629,62 @@ describe("issueProposer config (cross-package issue proposer)", () => {
     // Unknown keys inside the block are ignored like unknown top-level keys.
     expect(cfg.issueProposer).toEqual({ repos: {}, refineHint: true });
     expect(Object.keys(cfg.issueProposer ?? {})).not.toContain("askAlways");
+  });
+});
+
+// ---- crossModel block (issue #51) ---------------------------------------------
+
+describe("crossModel config (cross-model harness items)", () => {
+  beforeEach(resetConfigCache);
+
+  it("defaults: the feature on, new creates model-bound", async () => {
+    const cfg = await loadConfig(tempFile());
+    expect(cfg.crossModel).toEqual({ enabled: true, defaultAudience: "model" });
+    expect(cfg.crossModel).toEqual(DEFAULT_CROSS_MODEL);
+    expect(DEFAULT_CONFIG.crossModel).toEqual(DEFAULT_CROSS_MODEL);
+  });
+
+  it("accepts an explicit shared default audience and an explicit false switch", async () => {
+    const file = tempFile();
+    await writeFile(
+      file,
+      JSON.stringify({ crossModel: { enabled: false, defaultAudience: "shared" } }),
+      "utf8",
+    );
+    const cfg = await loadConfig(file);
+    expect(cfg.crossModel).toEqual({ enabled: false, defaultAudience: "shared" });
+  });
+
+  it("coerces malformed values back to the defaults (never throws)", async () => {
+    const file = tempFile();
+    await writeFile(
+      file,
+      JSON.stringify({
+        crossModel: {
+          enabled: "no", // only an explicit boolean false disables the feature
+          defaultAudience: "everyone", // only the exact enum value changes the default
+        },
+      }),
+      "utf8",
+    );
+    const cfg = await loadConfig(file);
+    expect(cfg.crossModel).toEqual({ enabled: true, defaultAudience: "model" });
+  });
+
+  it("a partial block keeps the default of the missing key", async () => {
+    const file = tempFile();
+    await writeFile(file, JSON.stringify({ crossModel: { defaultAudience: "shared" } }), "utf8");
+    expect((await loadConfig(file)).crossModel).toEqual({
+      enabled: true,
+      defaultAudience: "shared",
+    });
+  });
+
+  it("a non-object block degrades to the defaults", async () => {
+    for (const bogus of [true, "yes", 1, []]) {
+      const file = tempFile();
+      await writeFile(file, JSON.stringify({ crossModel: bogus }), "utf8");
+      expect((await loadConfig(file)).crossModel).toEqual(DEFAULT_CROSS_MODEL);
+    }
   });
 });

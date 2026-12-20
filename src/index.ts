@@ -25,8 +25,27 @@ export type {
   Delta,
   HarnessItem,
   HarnessState,
+  MutationAudit,
+  MutationOp,
   SupportInfo,
 } from "./types.js";
+
+// Item audience (issue #51, Option C): `shared` items inject under every model,
+// `model` items only under their owner's binding key. The pure predicates are
+// the ONE visibility rule every surface shares (injection, harness_list,
+// lessons, outcome, status) — companions reuse them instead of comparing
+// `ownerModel` themselves. Re-exported for tests and companion packages.
+export {
+  AUDIENCE_VALUES,
+  type Audience,
+} from "./types.js";
+export {
+  DEFAULT_AUDIENCE,
+  audienceOf,
+  duplicateKey,
+  isVisibleTo,
+  type VisibilityOptions,
+} from "./audience.js";
 
 // Public extension API: other extensions can register their own delta proposer
 // (see src/proposer.ts) and it becomes selectable via /refine --proposer <name>
@@ -63,7 +82,11 @@ export {
   type RefineRun,
 } from "./lessons.js";
 export { mergeSupport, renderSupport, parseSupport } from "./store.js";
-export { DEFAULT_ISSUE_PROPOSER, DEFAULT_REFINE_NOOP_SKIP } from "./config.js";
+export {
+  DEFAULT_CROSS_MODEL,
+  DEFAULT_ISSUE_PROPOSER,
+  DEFAULT_REFINE_NOOP_SKIP,
+} from "./config.js";
 
 // Calibration corpus exporter (pi-reflex contract §4, formerly pi-jev). Re-exported so companion
 // packages can build corpora from exported session branches without reaching
