@@ -15,6 +15,7 @@ import {
   exportDurable,
   exportDurableLayers,
   getState,
+  getVersion,
   importDurableLayers,
   IMPORTANCE_FLOOR,
   listItems,
@@ -122,6 +123,47 @@ describe("applyDeltas — atomicity", () => {
     // Survivor must NOT remain: in-memory state restored to pre-batch snapshot.
     expect(getState().items).toHaveLength(0);
     expect(persist).not.toHaveBeenCalled();
+  });
+
+  // Review L3 (issue #51): the delta path rolled memory back, the persist
+  // path did not — a failing appendEntry left the mutation live without its
+  // audited entry, and it rode into the next unrelated snapshot.
+  it("a persist that throws rolls memory and version back too, then rethrows", () => {
+    const [created] = applyDeltas(
+      [{ op: "create", kind: "memory", content: "v1", evidence: "e" }],
+      vi.fn(),
+    );
+    const id = created!.op === "create" ? created!.item.id : "";
+    const before = snapshotState();
+    const version = getVersion();
+    const persist = vi.fn(() => {
+      throw new Error("appendEntry failed: session file is read-only");
+    });
+    expect(() =>
+      applyDeltas(
+        [
+          { op: "create", kind: "memory", content: "new", evidence: "e" },
+          { op: "update", id, content: "v2", importance: 0.9 },
+        ],
+        persist,
+        "actor/model",
+      ),
+    ).toThrow("appendEntry failed: session file is read-only");
+    expect(persist).toHaveBeenCalledTimes(1);
+    // Exactly as before the call: same items by value, same version. Nothing
+    // lives in the store without its entry.
+    expect(getState()).toEqual(before);
+    expect(getVersion()).toBe(version);
+    expect(listItems()).toHaveLength(1);
+    expect(listItems()[0]!.content).toBe("v1");
+    // The store keeps working: the next batch persists normally, on the very
+    // version the failed batch would have used (no gap, no double bump).
+    const ok = vi.fn();
+    applyDeltas([{ op: "update", id, content: "v2" }], ok);
+    expect(ok).toHaveBeenCalledTimes(1);
+    expect(ok.mock.calls[0]![1]).toBe(version + 1);
+    expect(getVersion()).toBe(version + 1);
+    expect(listItems()[0]!.content).toBe("v2");
   });
 });
 

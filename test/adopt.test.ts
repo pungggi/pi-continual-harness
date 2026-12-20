@@ -107,6 +107,15 @@ describe("buildAdoptPrompt — pure steering builder", () => {
     expect(msg).toContain('project "relay"');
     expect(msg).toContain("evidence: review #42");
     expect(msg).toContain("evidence: saw it twice");
+    // Since issue #51 the shared listing names the owner on every line (the
+    // fixtures are orphans) and would mark a shared item before it. Adopt
+    // lists the RAW importance (verbatim copy), so 0.5 prints unrounded.
+    expect(msg).toContain(
+      "1. [h_src1] (prompt, importance 0.62, global, model (orphan)) prefer splice-free rewrites",
+    );
+    expect(msg).toContain(
+      '2. [h_src2] (memory, importance 0.5, project "relay", model (orphan)) PS7 path quirk',
+    );
   });
 
   it("steers generalizes-vs-stays with ONE harness_mutate create batch (copy, stamped, annotated)", () => {
@@ -493,6 +502,140 @@ describe("/harness adopt handler — project + ownership filters (review #25)", 
     ).toBe(true);
     const numbered = sentMessages[0]!.match(/^\d+\. \[/gm) ?? [];
     expect(numbered).toHaveLength(20);
+  });
+});
+
+describe("/harness adopt handler — shared source items are never copied (issue #51)", () => {
+  beforeEach(reset);
+
+  /** A source model holding one model-bound and one shared active item. */
+  function seedSource(): void {
+    applyDeltas(
+      [
+        {
+          op: "create",
+          kind: "memory",
+          content: "shared toolchain fact",
+          evidence: "e",
+          ownerModel: "anthropic/sonnet",
+          audience: "shared",
+        },
+        {
+          op: "create",
+          kind: "memory",
+          content: "sonnet-only quirk",
+          evidence: "e",
+          ownerModel: "anthropic/sonnet",
+        },
+      ] as Delta[],
+      () => {},
+    );
+  }
+
+  it("skips the shared item: every model is injected it already, a copy would only duplicate it", async () => {
+    const { pi, commands, ctx, sentMessages, notifications } = makeFakePi([]);
+    continualHarness(pi);
+    seedSource();
+    await commands.get("harness")!.handler("adopt --from anthropic/sonnet", ctx());
+    expect(sentMessages).toHaveLength(1);
+    expect(sentMessages[0]).toContain("sonnet-only quirk");
+    expect(sentMessages[0]).not.toContain("shared toolchain fact");
+    expect(
+      notifications.some((n) =>
+        /review for adoption 1 item\(s\) from anthropic\/sonnet \(1 already shared skipped\)\./.test(
+          n.msg,
+        ),
+      ),
+    ).toBe(true);
+  });
+
+  it("an all-shared source is nothing to adopt, and the notification says why", async () => {
+    const { pi, commands, ctx, sentMessages, notifications } = makeFakePi([]);
+    continualHarness(pi);
+    applyDeltas(
+      [
+        {
+          op: "create",
+          kind: "memory",
+          content: "shared toolchain fact",
+          evidence: "e",
+          ownerModel: "anthropic/sonnet",
+          audience: "shared",
+        },
+        {
+          op: "create",
+          kind: "memory",
+          content: "another shared fact",
+          evidence: "e",
+          ownerModel: "anthropic/sonnet",
+          audience: "shared",
+        },
+      ] as Delta[],
+      () => {},
+    );
+    await commands.get("harness")!.handler("adopt --from anthropic/sonnet", ctx());
+    expect(sentMessages).toHaveLength(0); // nothing steered: no copy needed
+    expect(
+      notifications.some((n) =>
+        /Nothing to adopt from anthropic\/sonnet: of 2 active item\(s\), 2 already shared \(injected under every model\)\./.test(
+          n.msg,
+        ),
+      ),
+    ).toBe(true);
+  });
+
+  // Review L2 (issue #51): the skip exists because every model is injected a
+  // shared item already. With the kill switch off that premise is gone (the
+  // adopter is NOT injected it), so the item must stay adoptable.
+  it('with { "crossModel": { "enabled": false } } the shared source item is offered for adoption', async () => {
+    const { pi, tools, commands, ctx, sentMessages, notifications } = makeFakePi([]);
+    continualHarness(pi);
+    const dir = mkdtempSync(join(tmpdir(), "pi-ch-adopt-off-"));
+    const cfgFile = join(dir, "harness.json");
+    writeFileSync(cfgFile, JSON.stringify({ crossModel: { enabled: false } }));
+    resetConfigCache();
+    await loadConfig(cfgFile);
+    try {
+      seedSource();
+      await commands.get("harness")!.handler("adopt --from anthropic/sonnet --all", ctx());
+      // Both source items are up for adoption: no "already shared" skip.
+      expect(sentMessages).toHaveLength(1);
+      const prompt = sentMessages[0]!;
+      expect(prompt).toContain(
+        "/harness adopt --all — 2 item(s) up for adoption from anthropic/sonnet",
+      );
+      expect(prompt).toContain("shared toolchain fact");
+      expect(prompt).toContain("sonnet-only quirk");
+      expect(notifications.map((n) => n.msg)).toEqual([
+        "Steering agent to adopt 2 item(s) from anthropic/sonnet.",
+      ]);
+      // And the copy is what the adopter keeps: while the feature is off the
+      // tool boundary drops `audience`, so the adopted item is model-bound to
+      // the adopter — the only form in which it is injected here at all.
+      setActiveModelKey("test/main");
+      const mutate = tools.get("harness_mutate")!;
+      await (mutate.execute as (...a: unknown[]) => Promise<unknown>)(undefined, {
+        deltas: [
+          {
+            op: "create",
+            kind: "memory",
+            content: "shared toolchain fact",
+            evidence: "e (adopted from anthropic/sonnet)",
+            importance: 0.5,
+            audience: "shared",
+          },
+        ],
+      });
+      const copy = getState().items.find((i) => i.ownerModel === "test/main")!;
+      expect(copy.content).toBe("shared toolchain fact");
+      expect(copy.audience).toBe("model");
+      // The source item itself is untouched (copy, not move).
+      expect(getState().items.filter((i) => i.ownerModel === "anthropic/sonnet")).toHaveLength(2);
+    } finally {
+      setActiveModelKey(undefined);
+      rmSync(dir, { recursive: true, force: true });
+      resetConfigCache();
+    }
   });
 });
 

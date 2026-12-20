@@ -73,7 +73,8 @@ Durable I/O (round-trip with pi-reflect):
 
 ```
 /harness status                  # counts + durable layer presence/mtime
-/harness list [-f] [--kind <kind>] [--scope <global|project|all>]  # read items — compact rows, -f = full text + evidence
+/harness list [-f] [--kind <kind>] [--scope <global|project|all>] [--audience <shared|model>]
+                                  # read items — compact rows, -f = full text + evidence
 /harness export [path]           # layered export (or full snapshot to a path)
 /harness export-corpus [path]    # calibration corpus JSONL for pi-reflex (local-only; dedupe pairs + lifecycle)
 /harness import [--prune] [path] # layered import (or single file from a path)
@@ -83,14 +84,15 @@ Durable I/O (round-trip with pi-reflect):
 /harness move <id> global|project  # move an item between durable layers
 /harness split                   # steer the agent to classify every item's scope
 /harness adopt --from <provider/id> [--all]  # steer the agent to copy another model's items here
+/harness share [--all]           # share model-bound lessons with every model (--all skips the review)
 /harness push-mem [--all|--kind <kind>|--model <provider/id|active>]  # persist active items to pi-mem (save_memory)
 /harness setup [--preset <quiet|recommended|power>] [--yes]  # guided config wizard
 /harness propose-issue [id]       # steer the agent to draft a GitHub issue for ANOTHER package (asks before filing)
 ```
 
-Subcommands, flags (`-f` included), `--kind`/`--model`/`--from`/`--scope`
-values, `move` scopes, and `keep`/`drop`/`move`/`propose-issue` item ids all autocomplete in
-the TUI as you type after `/harness `.
+Subcommands, flags (`-f` included), `--kind`/`--model`/`--from`/`--scope`/
+`--audience` values, `move` scopes, and `keep`/`drop`/`move`/`propose-issue` item
+ids all autocomplete in the TUI as you type after `/harness `.
 
 **Durable layers.** Every item carries its own durable scope: `global`
 (the shared `~/.pi/agent/harness-state.md`) or `project`
@@ -105,10 +107,12 @@ the classic single-file semantics. Move items between layers with
 transcript, `/tree`-rollback-able).
 
 `import` reconciles the file(s) into the live store: items whose id matches an
-existing entry are updated (offline edits win on content/evidence/importance),
-new entries are created. By default nothing is deleted — `--prune` also drops
-active items whose id is no longer in the file(s) (inactive items are always
-preserved). Point pi-reflect at either layer to refine it offline:
+existing entry are updated (offline edits win on content, evidence,
+importance and owner; an item's audience changes only through an explicit
+`audience:` line), new entries are created. By default nothing is deleted.
+`--prune` also drops active items whose id is no longer in the file(s)
+(inactive items are always preserved). Point pi-reflect at either layer to
+refine it offline:
 
 ```
 /reflect ~/.pi/agent/harness-state.md
@@ -117,18 +121,24 @@ preserved). Point pi-reflect at either layer to refine it offline:
 
 The model-facing tools:
 
-- `harness_list({ kind?, model? })` — read current state. `model` defaults to
-  the active model's items (what gets injected this turn); `"*"` returns every
-  model. Empty results are **diagnostic**: the message distinguishes a
-  genuinely empty store (with zero-state guidance) from items hidden by the
-  model or kind filter (with a tally and a `model: "*"` pointer), so an
-  empty list never reads as "broken".
+- `harness_list({ kind?, model? })`: read current state. `model` selects a
+  **view**, the `shared` items plus the items of one model. Omitted, it is the
+  active model's view (what can be injected this turn); `"*"` returns every
+  item, and an explicit `"provider/id"` that model's view. Shared rows carry
+  a `shared` marker, and a trailing `Tally:` line counts every item per
+  owner and audience. Empty results are **diagnostic**: the message
+  distinguishes a genuinely empty store (with zero-state guidance) from items
+  hidden by the model or kind filter (with a tally and a `model: "*"`
+  pointer), so an empty list never reads as "broken".
 - `harness_mutate { deltas: [...] }` — apply a batch of `create` / `update` /
   `delete` deltas. Every `create` requires `evidence`. New items are stamped
   automatically with the active model (see [Model binding](#model-binding-per-model-isolation)).
   `create`/`update` deltas also accept `scope: "global" | "project"` (the
   project slug is stamped server-side from the session cwd — used by
-  `/harness split`; normally managed via `/harness move`).
+  `/harness split`; normally managed via `/harness move`) and `audience`:
+  `"shared"` on a `create` or `update` opens the item to every model. Any
+  model may update, deactivate or delete any item; when the batch touched
+  another model's item, the result names the owner.
 
 In **codemode** (pi ≥ 1.2), these tools' input constraints render as `@`
 tags on property comments — `importance` shows `@minimum 0 @maximum 1`, the
@@ -137,10 +147,10 @@ them. Scripts see the limits without the descriptions repeating them.
 
 Both declarations have a **prompt-cost budget**: Pi sends the name,
 description and parameter schema of every active tool on every request, so
-the text is paid on each turn. `harness_mutate` is capped at 670 estimated
+the text is paid on each turn. `harness_mutate` is capped at 730 estimated
 tokens and `harness_list` at 130 (pinned in `test/schemas.test.ts`; measured
-637 and 120). `npm run build && node scripts/measure-tool-schema.mjs` prints
-the current numbers.
+712 and 124). `npm run build && node scripts/measure-tool-schema.mjs` prints
+the current numbers, including Pi's codemode line (739 and 146).
 
 Active items are injected into the system prompt each turn as a structured
 block, appended to (never replacing) the base prompt.
@@ -207,6 +217,7 @@ Optional config at `~/.pi/agent/harness.json` (missing → defaults; malformed �
   "checks": { "enabled": false, "timeoutMs": 20000, "maxPerRun": 10 },
   "issueProposer": { "repos": {}, "refineHint": true },
   "classifier": { "model": "github-copilot/microsoft-decision-1", "auto": true },
+  "crossModel": { "enabled": true, "defaultAudience": "model" },
   "virtualBinding": "virtual"
 }
 ```
@@ -233,7 +244,8 @@ schemas (the same pattern pi ≥ 1.2 ships for its own `settings.json` /
 | `checks` | off, 20s / 10 per run | Opt-in deterministic checks: at `/refine`, run **trusted** items' `check` commands and record pass/fail as support ([below](#deterministic-checks-prose--code-graduation)). Agent-authored checks never auto-run — `/harness check [id]` runs any item explicitly. |
 | `issueProposer` | no known targets, hint on | Cross-package issue proposer: `repos` maps package names to GitHub `owner/repo` for `/harness propose-issue`; `refineHint` adds the cross-package section to the `/refine` prompt ([below](#cross-package-issue-proposer-ask-first)). Asking before filing is the invariant, not a setting. |
 | `classifier` | `model` unset, `auto: true` | Classifier enabling classifier-confirmed dedupe + the auto-refine gate. With `auto` (default), an unset `model` auto-resolves the hosted `github-copilot/microsoft-decision-1` on pi ≥ 1.5.1 with Copilot auth; set `model` to pin any classifier, or `auto: false` to require it. |
-| `virtualBinding` | `"virtual"` | Per-model isolation key for router (virtual) models; `"physical"` keys by the routed model. |
+| `crossModel` | on, default audience `"model"` | Cross-model items (0.26.0): `shared` items inject under every model and any model can maintain any item, audited. `enabled: false` restores strict per-model isolation; `defaultAudience` is the audience of a create that omits it ([below](#model-binding-per-model-isolation)). |
+| `virtualBinding` | `"virtual"` | Model-binding key for router (virtual) models; `"physical"` keys by the routed model. |
 
 The package's autonomous paths (`autoImport`, `autoRefine`, `outcomeImportance`,
 `trialDecay`, `checks`) are all opt-in and off by default; everything else is
@@ -261,16 +273,23 @@ supports it. Four pieces implement this without any extra model calls:
   re-citations is contested, not rejected), recurring corrections (the
   graduation nudge, below), and how productive recent refine runs were.
   Never-cited items are NOT named: no signal is not a negative signal. The
-  digest is **scoped to the active model's items** — per-model isolation
-  applies to what the improver is told, not just what it is shown. `/harness
-  lessons` prints the exact digest the next `/refine` will use. Why: the
-  improver starts from what worked instead of re-deriving it, and stops
-  re-creating rejected notes.
+  digest is **scoped to what the active model is injected**: its own items
+  plus the `shared` ones. The audience rule applies to what the improver is
+  told, not just what it is shown. `/harness lessons` prints it over the
+  whole store. Why: the improver starts from what worked instead of
+  re-deriving it, and stops re-creating rejected notes.
 - **Scoped proposals.** The `/refine` steering prompt classifies every create
   as **invariant** (cross-domain agentic behavior → `scope: "global"`) or
   **domain-specific** (this project's knowledge → `scope: "project"`).
   Harness²'s ablation shows this scoping is load-bearing; here it also keeps
   the global layer free of project noise.
+- **Audience rule.** Since 0.26.0 the same prompt carries one rule about who
+  a lesson is for: set `"audience": "shared"` on a create that holds for
+  every model (toolchain, workflow, owner preferences), and leave it out for
+  a note about this model's own quirks. Why: creates default to `model`, so
+  a general lesson would stay local whenever the improver forgets to
+  declare it. With `crossModel.enabled: false` the rule is omitted, because
+  the tool would ignore the field.
 - **History gate.** Auto-refine skips a cadenced run when the last
   `refineNoOpSkip` refine runs all produced nothing durable, **bounded to one
   consecutive skip** so later evidence always gets a chance (see
@@ -386,7 +405,7 @@ pre-0.25.0 prompt byte for byte.
 3. The agent calls the tools (steering path); each accepted delta updates the
    in-memory state, which is snapshotted to the session via
    `appendEntry("harness-state", ...)`. Direct-apply proposers snapshot the
-   same way. New items are stamped with the active model (see
+   same way. New items are stamped with the active model and an audience (see
    [Model binding](#model-binding-per-model-isolation)).
 4. Because pi's session tree branches at any entry, `/tree` navigation gives
    rollback to any pre-refinement point for free — no bespoke snapshot system.
@@ -396,33 +415,86 @@ model-agnostic, and keeps every delta visible and reviewable in the transcript.
 
 ## Model binding (per-model isolation)
 
-Every item is bound to exactly one model as `ownerModel` (`"provider/id"`). An
-item is **only injected for the model it belongs to** — so switching to a
-brand-new model id starts from a **blank harness**, and one model's notes never
-leak into another's context. Binding is at the *exact* model id (not family or
-vendor): a new version id is a clean slate, by design.
+Every item records the model that created it as `ownerModel` (`"provider/id"`)
+and carries an **audience**. The audience decides which models the item is
+injected for; the owner records who wrote it, never who may edit it.
+
+- **`model` (the default)**: injected only for `ownerModel`. One model's quirks
+  stay out of every other model's context, and a brand-new model id starts
+  with only the shared items.
+- **`shared`**: injected under every model, whichever one is active (an
+  unknown one included). One correction serves all models, so a toolchain or
+  workflow lesson is fixed once instead of once per model.
+
+Binding is still at the *exact* model id (not family or vendor): a new
+version id inherits nothing but the shared items. The difference since
+0.26.0 is that a lesson can be declared general on purpose. Before that every
+item was bound to its owner alone.
 
 How the binding is set and respected:
 
-- **Created items are stamped automatically** with the model driving the turn.
-  The model-facing tools cannot read the active model, so `before_agent_start`
-  (which always fires first in a turn, with the model) caches it; `harness_mutate`
-  stamps creates from that cache, and direct-apply proposers stamp from their
-  `ctx.model`. You never name the model yourself.
-- **Injection filters by owner.** Only items whose `ownerModel` matches the
-  active model are appended to the system prompt. An unknown model injects
-  nothing.
-- **`harness_list` defaults to the active model** (pass `model: "*"` for every
-  model, or an explicit `"provider/id"`).
-- **Orphan adoption.** Items with no owner — from a legacy session snapshot, an
-  old durable file, or created while the model was unknown — are adopted by the
-  active model on first contact (the next `before_agent_start`). This is the
-  migration path: existing harnesses transition cleanly with no manual steps,
-  and it's persisted as a normal `harness-state` entry (so `/tree` rollback
-  covers it).
-- **Durable round-trip preserves owner.** `/harness export` tags each item with
-  `model: provider/id`; `/harness import` restores it. An item whose tag
+- **Created items are stamped automatically** with the model driving the turn
+  and with an audience: the delta's `audience`, else
+  `crossModel.defaultAudience` (`"model"`). The model-facing tools cannot
+  read the active model, so `before_agent_start` (which always fires first in
+  a turn, with the model) caches it; `harness_mutate` stamps creates from that
+  cache, and direct-apply proposers stamp from their `ctx.model`. You never
+  name the model yourself.
+- **Injection filters by audience.** The block holds the `shared` items plus
+  the items the active model owns. An unknown model is injected the `shared`
+  items only; before 0.26.0 that first request of a router session under
+  `virtualBinding: "physical"` was blank. The selection policy is unchanged:
+  shared and own items compete in one importance order under one budget.
+- **`harness_list` defaults to the active model's view** (shared + own). Pass
+  `model: "*"` for every item, or an explicit `"provider/id"` for that
+  model's view.
+- **Maintenance is open and audited.** Any model can update, deactivate or
+  delete any model's item. Why: a stale note that every model is injected
+  should be fixable by the model that notices it. The `harness-state` entry
+  written by the batch carries
+  `mutation: { actor, ops: [{ op, id, owner, audience }] }`, and the tool
+  result names whose item was touched:
+  `Cross-model: updated h_a (owner zai/glm-5.3); deleted h_b (owner zai/glm-5.3).`
+  A direct-apply proposer batch (for example `/refine --proposer dedupe`)
+  records the same `actor`.
+  `/tree` to the entry before the batch undoes it.
+- **`crossModel.enabled: false` is the kill switch.** It restores the pre-0.26
+  isolation: a model's own items only, in injection and in the default
+  listings; `audience` ignored at the tool boundary; an update or delete of
+  another model's item rejected with
+  `update: item <id> is owned by <owner>, not the active model <actor>`.
+  The migration below is skipped too. Nothing is dropped silently: the
+  `/refine` prompt omits its audience rule, and when `harness_mutate` ignores
+  an `audience` you sent, its result says so (nothing is rejected).
+- **One-time migration.** At session start, items without an audience get
+  `audience: "model"` in ONE audited `harness-state` entry. Nothing else
+  changes: `updatedAt` and provenance are untouched, so decay and trust treat
+  the items exactly as before. The migration is idempotent and covered by
+  `/tree`. The session start announces it once:
+
+  `Continual Harness: N item(s) migrated: audience stamped "model" (no behavior change).`
+
+  It is skipped when `crossModel.enabled` is `false`. If the entry cannot be
+  persisted, a warning says so and the next session start retries.
+- **Orphan adoption.** Items with no owner (a legacy session snapshot, an old
+  durable file, or a create made while the model was unknown) are adopted by
+  the active model on first contact (the next `before_agent_start`). This is
+  how a store from before model binding becomes per-model bound with no
+  manual steps. It is persisted as a normal `harness-state` entry, so `/tree`
+  rollback covers it.
+- **Durable round-trip preserves owner and audience.** `/harness export` tags
+  each item with `model: provider/id`, and a shared item also with
+  `audience: shared`; `/harness import` restores both. An item whose tag
   pi-reflect stripped becomes an orphan and is adopted by the active model.
+- **The file switches the audience only through an explicit line.**
+  `audience: shared` shares an item, `audience: model` un-shares it, and an
+  item without the line keeps its live audience. So an older durable file or
+  a pi-reflect rewrite never un-shares anything. A new item imported without
+  the line is model-bound. Export after `/harness share` so other machines
+  and offline tools see the change. One limit: the export writes no
+  `audience: model` line, so an un-share does not travel through the file. A
+  machine that still holds the item shared keeps it; write the line by hand
+  there to force it.
 - **Carrying owned items across models: `/harness adopt`.** Orphan adoption
   only covers *unowned* items. `/harness adopt --from <provider/id>` is the
   reviewable path for owned ones: it steers the agent to classify the source
@@ -436,23 +508,48 @@ How the binding is set and respected:
   the creates stamp to the **active** model via the normal create-stamping
   path — audited and `/tree`-rollback-able like every mutation. `--all` skips
   the filter; overlaps afterwards clean up with `/refine --proposer dedupe`.
-  Two store-level filters keep the copy honest (review #25): items scoped to
-  a **different project** are skipped (a copy would re-stamp them into this
-  session's project — adopt them from a session in that project instead),
-  and content the adopter already owns is skipped **before** the batch cap,
+  Three store-level filters keep the copy honest (review #25, issue #51).
+  Items scoped to a **different project** are skipped: a copy would re-stamp
+  them into this session's project, so adopt them from a session in that
+  project instead. While cross-model items are on, `shared` source items are
+  skipped too: every model is injected them already, and a copy would only
+  add a model-bound duplicate. With the switch off they are offered, because
+  the adopter is not injected them.
+  And content the adopter already owns is skipped **before** the batch cap,
   so re-running against a >20-item source reaches new items instead of
   re-selecting the same top ones. The self-adopt guard compares against the
   **resolved binding key** (`virtualBinding`-aware — under `physical` a
   router selection adopts as the routed model), the same key
   create-stamping uses. Explicit and manual only — there is no automatic
-  cross-model adoption.
+  cross-model adoption. Adopt still copies: the new items belong to the
+  active model. When the lesson is not model-specific at all,
+  `/harness share` is the shorter path: one item, every model.
+- **Sharing a lesson with every model: `/harness share`.** The reviewable path
+  for model-bound lessons that hold for every model. Without a flag the
+  command mutates nothing: it steers the agent to classify every active
+  model-bound item, all owners:
+  **generalizes** → `{ "op": "update", "id": "h_xxx", "audience": "shared" }`;
+  **stays** → no delta; duplicates of one lesson across models → keep one
+  copy as the shared item and delete the others (reason
+  `superseded by h_xxx (shared)`); at most 20 deltas per call. `--all` skips
+  the review: the command then shares every active model-bound item itself,
+  in ONE audited batch (like `/harness move`). Only the audience changes:
+  `updatedAt` stays, so sharing restarts no decay window. Run `/harness export`
+  afterwards unless `autoImport` is on, so other machines and offline tools
+  see the change.
+
+  Why sharing is a deliberate step: creates default to `model`, so nothing
+  crosses models until the writing model or the owner declares it `shared`.
+  An agent-authored item keeps its `(unverified)` marker wherever it is
+  injected.
 
 Manual commands (`export`, `import`, `move`, `split`, `keep`, `drop`, `prune`,
-`push-mem`, `status`) operate on the **whole store** by design — they are
-explicit human actions with full control. Isolation is enforced only where pollution would
-leak automatically: injection, listing, create-stamping, and the outcome loop.
-In particular, `/harness push-mem` pushes *every* model's active items into
-pi-mem by default (which can yield near-duplicate memories across models); pass
+`push-mem`, `share`, `status`) operate on the **whole store** by design. They
+are explicit human actions with full control. The audience rule is enforced
+only where content would otherwise flow on its own: injection, the default
+`harness_list` view, the lessons digest and the outcome loop. In particular,
+`/harness push-mem` pushes *every* model's active items into pi-mem by
+default (which can yield near-duplicate memories across models); pass
 `--model <provider/id|active>` to scope it to one model.
 
 ## Injection selection (on by default)
@@ -465,8 +562,10 @@ only what is *surfaced* changes.
 
 The policy (pure, deterministic; `src/select.ts`):
 
-1. **Filter** — only active items bound to the active model (strict per-model
-   isolation, unchanged).
+1. **Audience**: an item is a candidate when it is active and visible to the
+   active model: every `shared` item, plus the `model` items it owns. The
+   rule lives in one pure predicate (`isVisibleTo`), so it cannot drift from
+   `harness_list`, the lessons digest or the outcome loop.
 2. **Order** — importance desc; ties keep store/insertion order (stable). The
    highest-fitness notes lead each section.
 3. **Cap** — `maxPerKind` (default 10: balanced sections, no single kind drowns
@@ -585,7 +684,19 @@ deltas directly). The propose stage is pluggable via a registry
 | Name | What it does |
 |---|---|
 | `steering` (default) | Delegates reasoning to the agent via a steering message — reuses the agent loop, model-agnostic, fully visible. |
-| `dedupe` | Rule-based: **merges** near-duplicate active items (token-overlap ≥ the configured threshold, same kind / owner model / durable layer) into the higher-importance keeper — one evidence-union update per keeper, then deletes the duplicates. `"dedupe": { "merge": false }` restores delete-only. No model call. |
+| `dedupe` | Rule-based: **merges** near-duplicate active items (token-overlap ≥ the configured threshold, same kind / audience pool / durable layer) into the higher-importance keeper — one evidence-union update per keeper, then deletes the duplicates. `"dedupe": { "merge": false }` restores delete-only. No model call. |
+
+**Dedupe pools follow the audience** (0.26.0). Two items are compared only
+when they share a pool:
+
+- **`shared` items** form one pool across models. Every model is injected all
+  of them, so two near-identical shared notes would repeat in every block.
+- **`model` items** pool per owner, as before.
+- **Never the two together**: a `shared` item and a `model` item do not merge,
+  even for the same owner. A merge keeps the keeper's audience and would
+  silently change what other models see.
+
+`crossModel.enabled: false` pools strictly per owner.
 
 The dedupe planner's `similarity` seam (`DedupeOptions.similarity`, re-exported
 from the package entry) is how a companion package upgrades the comparison —
@@ -678,14 +789,19 @@ migration; developed and tested against pi 1.5). Implemented:
   package's autonomous paths stay opt-in and off by default.
 - **Pluggable delta proposers** with a registry: `steering` (default) and
   `dedupe` (rule-based) shipped; `registerProposer()` for custom ones.
-- **Per-model isolation**: every item is bound to a `provider/id` and injected
-  only for that model; new items are stamped automatically and orphans adopted
-  on first contact. A new model id starts from a blank harness, and the durable
-  round-trip preserves the owner tag. With pi virtual models (routers), the
+- **Model binding and audience**: every item records the `provider/id` that
+  created it plus an audience. A `shared` item is injected under every model;
+  a `model` item (the default) only under its owner. New items are stamped
+  automatically and orphans adopted on first contact. A new model id starts
+  with only the shared items, and the durable round-trip preserves both the
+  owner tag and the audience. Any model can maintain any item, audited with
+  actor and owner. With pi virtual models (routers), the
   `"virtualBinding": "physical"` policy keys items by the routed physical
   model instead of the router id, so a router selection does not silently
-  reset the harness. Owned items can be carried across models explicitly with
-  `/harness adopt --from <provider/id> [--all]` (agent-filtered copy; see
+  reset the harness. Items cross models explicitly:
+  `/harness adopt --from <provider/id> [--all]` copies another model's items
+  here (agent-filtered), and `/harness share [--all]` opens model-bound
+  lessons to every model (see
   [Model binding](#model-binding-per-model-isolation)). Since pi 1.2,
   `before_agent_start` also fires for runs started by `pi.sendMessage(...,
   { triggerTurn: true })`, so scheduled and extension-triggered runs get the

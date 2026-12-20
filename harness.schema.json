@@ -213,12 +213,30 @@
           "exclusiveMinimum": 0,
           "maximum": 1,
           "default": 0.6,
-          "description": "Token-overlap level at which two items sharing the key fields (kind, owner model, durable layer) count as duplicates."
+          "description": "Token-overlap level at which two items sharing the key fields (kind, audience pool, durable layer) count as duplicates. `shared` items form one pool across models; `model` items pool per owner model."
         },
         "merge": {
           "type": "boolean",
           "default": true,
           "description": "true merges each duplicate into its keeper (evidence union) as one audited update+delete pair; false restores delete-only."
+        }
+      }
+    },
+    "crossModel": {
+      "type": "object",
+      "description": "Cross-model harness items: an item's `audience` decides which models it is injected for. `shared` items inject under every model; `model` items (the default) only under their owner model. Any model can update, deactivate or delete any item, and the audited entry records the acting model and the owner.",
+      "additionalProperties": true,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "false restores strict per-model isolation completely: only a model's own items are injected and listed, only the owner model may update or delete an item, and the `audience` field is ignored."
+        },
+        "defaultAudience": {
+          "type": "string",
+          "enum": ["model", "shared"],
+          "default": "model",
+          "description": "Audience of a new item created without an explicit `audience`. \"model\" keeps it with the model that wrote it; \"shared\" injects it under every model from the start."
         }
       }
     }

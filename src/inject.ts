@@ -19,6 +19,10 @@
 // default): importance-ordered, capped per kind and by a total token budget, so
 // the block stays bounded as the harness accumulates. Configurable / opt-out via
 // harness.json `injection`; the legacy "all items, in order" mode is a toggle.
+// WHO the candidates are is decided by the audience rule in audience.ts
+// (issue #51): a `shared` item is injected under every model, a `model` item
+// only under its owner's binding key. The context_with_system handler passes
+// `crossModel.enabled` down — `false` makes every item model-bound again.
 
 import type {
   BeforeAgentStartEvent,
@@ -40,10 +44,11 @@ import {
   estimateTokens,
   type InjectionConfig,
 } from "./select.js";
-import { loadConfig } from "./config.js";
+import { loadConfig, DEFAULT_CROSS_MODEL } from "./config.js";
 import { resolveBindingKey, branchEntries } from "./vmodel.js";
 import type { ComponentKind, HarnessItem, NormalizedProvenance } from "./types.js";
 import { DEFAULT_PROVENANCE } from "./types.js";
+import type { VisibilityOptions } from "./audience.js";
 
 const TITLES: Record<ComponentKind, string> = {
   prompt: "Self-improved prompt notes",
@@ -91,9 +96,20 @@ export function resetInjectionStats(): void {
 /**
  * Render the harness block for a single model. Selection (`cfg`) defaults to the
  * shipped policy when omitted — importance-ordered, capped per kind and by a
- * total token budget (see select.ts). Only active items whose ownerModel ===
- * ownerKey are ever considered. An undefined ownerKey (no active model) renders
- * nothing — isolation is strict: unknown model → inject nothing.
+ * total token budget (see select.ts). The candidates are the active items
+ * VISIBLE to `ownerKey` (src/audience.ts): the `shared` ones plus those owned
+ * by that key. A model-bound note of another model is never rendered.
+ *
+ * An undefined `ownerKey` (no model known) is NOT an early exit any more: it
+ * renders the `shared` items — a model-agnostic lesson does not depend on
+ * which model is active, so a session that has no model yet (the blank first
+ * request of a router session under `virtualBinding: "physical"") still gets
+ * them. It returns "" when nothing is selected, i.e. when the store holds no
+ * shared item.
+ *
+ * `visibility` carries the `crossModel.enabled` switch (default on):
+ * `{ crossModel: false }` treats every item as model-bound, so a shared item
+ * renders for its owner only (the pre-0.26 isolation).
  *
  * `prov` (defaults on) is the provenance policy: `label` marks agent-authored
  * items inline as "(unverified: agent-authored)" and adds one intro line
@@ -116,13 +132,14 @@ export function renderHarnessBlock(
   ownerKey?: string,
   cfg?: InjectionConfig,
   prov?: NormalizedProvenance,
+  visibility?: VisibilityOptions,
 ): string {
-  if (ownerKey === undefined) return "";
   const items = getState().items;
   if (items.length === 0) return "";
 
   const provPolicy = prov ?? DEFAULT_PROVENANCE;
-  const { selected, omitted } = selectForInjection(items, ownerKey, cfg, provPolicy);
+  // An undefined key selects the shared items only; "" when there are none.
+  const { selected, omitted } = selectForInjection(items, ownerKey, cfg, provPolicy, visibility);
   if (selected.length === 0) return "";
 
   const markerFor = (i: HarnessItem): string =>
@@ -230,9 +247,11 @@ export async function handleContextWithSystem(
   ctx: ExtensionContext,
 ) {
   // NOTE: injection.enabled:false inside the config means LEGACY selection
-  // (all items, store order) — handled by selectForInjection, not an off
-  // switch here. There is no "no injection" render path once state exists.
-  const { injection, provenance, virtualBinding } = await loadConfig();
+  // (all visible items, store order) — handled by selectForInjection, not an
+  // off switch here. The only "nothing injected" path is an empty selection:
+  // a store with nothing the active model can see (no shared item, and no
+  // model-bound item of its own).
+  const { injection, provenance, virtualBinding, crossModel } = await loadConfig();
   // Prefer the live resolution (mid-run responses can change the physical
   // key under the "physical" policy); fall back to the cached agent-start
   // key when the model is momentarily unknown.
@@ -243,7 +262,13 @@ export async function handleContextWithSystem(
   // stamped for a stale key until the next agent start — injection would show
   // one model's items while harness_mutate writes another's.
   if (key) setActiveModelKey(key);
-  const block = renderHarnessBlock(key, injection, provenance);
+  // `crossModel.enabled: false` restores the pre-0.26 isolation here too:
+  // shared items count as model-bound, so only their owner is injected them.
+  // loadConfig always resolves the block; the fallback only names the default
+  // for a partial config a direct caller could hand in.
+  const block = renderHarnessBlock(key, injection, provenance, {
+    crossModel: crossModel?.enabled ?? DEFAULT_CROSS_MODEL.enabled,
+  });
   if (!block) return; // nothing to inject — do not own the transcript
   const messages = [...event.messages];
   const sys = messages[0] as

@@ -24,6 +24,7 @@
 // Everything here is PURE over (state, branch entries): no I/O, no config,
 // fully unit-testable, and silent when there is nothing supportable to say.
 
+import { isVisibleTo, type VisibilityOptions } from "./audience.js";
 import type { HarnessItem, HarnessState } from "./types.js";
 import { preview } from "./list.js";
 import { REFINE_ENTRY, STATE_ENTRY } from "./store.js";
@@ -58,6 +59,17 @@ export interface RefineRun {
   followedByStateChange?: boolean | undefined;
 }
 
+/** True for a `harness-state` entry the audience migration wrote (its
+ *  optional `mutation` record carries `migration`, see types.ts). */
+function isMigrationEntry(data: Record<string, unknown> | undefined): boolean {
+  const mutation = data?.mutation;
+  return (
+    typeof mutation === "object" &&
+    mutation !== null &&
+    (mutation as { migration?: unknown }).migration === "audience"
+  );
+}
+
 /** Annotate runs with followedByStateChange by co-walking state entries.
  *
  *  Attribution subtlety (review r4341960980): runRefine writes a direct-apply
@@ -86,7 +98,11 @@ export function classifyRuns(entries: Iterable<unknown>): RefineRun[] {
     if (!raw || typeof raw !== "object") continue;
     const e = raw as { type?: string; customType?: string; data?: Record<string, unknown> };
     if (e.type === "custom" && e.customType === STATE_ENTRY) {
-      if (pending) stateAfter += 1;
+      // The one-time audience migration (issue #51) is bookkeeping, not a
+      // change the pending run caused: a resumed pre-0.26 branch would
+      // otherwise hand its last (possibly no-op) run one false "effective"
+      // credit. Its entry is recognizable by `mutation.migration`.
+      if (pending && !isMigrationEntry(e.data)) stateAfter += 1;
       continue;
     }
     if (e.type === "custom" && e.customType === REFINE_ENTRY) {
@@ -155,13 +171,19 @@ export interface DigestOptions {
   runsWindow?: number;
   /** Hard character cap on the whole digest (default 1200). */
   maxChars?: number;
-  /** Model-binding key (see vmodel.resolveBindingKey): only items OWNED by
-   *  this model are named (review r4341960955) — the digest must respect the
-   *  same per-model isolation as injection, otherwise a fresh model is fed
-   *  foreign notes and told to delete ids it cannot mutate
-   *  (assertOwnsItem rejects them). Undefined = no owner filter (callers that
-   *  know the actor — runRefine — always pass it, `""` for an unknown model). */
+  /** Model-binding key (see vmodel.resolveBindingKey): with a DEFINED key the
+   *  digest names only what that model is INJECTED — the same audience rule as
+   *  selection (src/audience.ts), so the improver is never fed a note it
+   *  cannot even see (review r4341960955). That is the `shared` items plus
+   *  this model's own; a model-bound item of another model is hidden. `""`
+   *  (the "unknown model" convention of runRefine) therefore names the shared
+   *  items only. Undefined = no owner filter at all (callers that do not know
+   *  the actor — /harness lessons — see every item). */
   ownerKey?: string | undefined;
+  /** The `crossModel.enabled` config switch (default true). `false` treats
+   *  `shared` items as model-bound, so a defined ownerKey names that owner's
+   *  items ONLY — the pre-0.26 owner-only digest. */
+  crossModel?: boolean | undefined;
 }
 
 /** Cap an assembled digest: drop trailing sections until it fits. */
@@ -191,8 +213,13 @@ export function buildLessonsDigest(
   opts: DigestOptions = {},
 ): string {
   const sections: string[] = [];
+  // The same visibility rule as injection (audience.ts). An absent option is
+  // "not passed" — left out of the object rather than sent as undefined, so
+  // isVisibleTo applies its own default (cross-model ON).
+  const visibility: VisibilityOptions =
+    opts.crossModel === undefined ? {} : { crossModel: opts.crossModel };
   const active = state.items.filter(
-    (i) => i.active && (opts.ownerKey === undefined || i.ownerModel === opts.ownerKey),
+    (i) => i.active && (opts.ownerKey === undefined || isVisibleTo(i, opts.ownerKey, visibility)),
   );
 
   // 1. Supported — proven useful since adoption.

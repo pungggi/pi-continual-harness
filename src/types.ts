@@ -30,6 +30,20 @@ export const KIND_ORDER: ComponentKind[] = [...KIND_VALUES];
 export const KEEP_DROP_BUMP = 0.1;
 
 /**
+ * Injection audience of an item (issue #51, Option C). "shared": a
+ * model-agnostic lesson, injected under EVERY model and maintainable from
+ * every model (one correction, one item). "model" (the default): injected
+ * only for its `ownerModel`, so one model's quirks never leak into another's
+ * context — but still maintainable from every model. The one list the tool
+ * schemas derive their enum from (schemas.ts). Read an item's audience through
+ * audienceOf() (src/audience.ts), never by comparing the raw field: an absent
+ * value (legacy snapshots, durable files without the sub-line) IS "model".
+ */
+export const AUDIENCE_VALUES = ["shared", "model"] as const;
+
+export type Audience = (typeof AUDIENCE_VALUES)[number];
+
+/**
  * Provenance trust classes for harness items (Protect-Context pattern: the
  * agent's own notes are DATA, not owner instructions). "agent" marks an item
  * whose content was last written by the model itself (harness_mutate or a
@@ -132,13 +146,21 @@ export interface HarnessItem {
   /** Whether the item is injected into the system prompt each turn. */
   active: boolean;
   /**
-   * The model this item is bound to, as "provider/id". Empty string = orphan
-   * (not yet adopted by any model). Model binding is STRICT per-model: an item
-   * is only injected for the exact model it belongs to, so a brand-new model
-   * id starts from a blank harness and never inherits another model's notes.
-   * Orphans are adopted by the active model on first contact (see store.ts).
+   * The model this item belongs to, as "provider/id". Empty string = orphan
+   * (not yet adopted by any model). Ownership decides INJECTION (a `model`
+   * item is injected only for this key; a `shared` one under every model),
+   * who created the item, and the per-owner tallies — never who may edit it:
+   * any model can maintain any item (issue #51). Orphans are adopted by the
+   * active model on first contact (see store.ts).
    */
   ownerModel: string;
+  /**
+   * Injection audience (see Audience). Stamped server-side on every create
+   * (the delta's value, else the configured default) and switchable through
+   * update deltas; absent = "model" (legacy snapshots, durable files without
+   * the `audience:` sub-line). Read it through audienceOf() / isVisibleTo().
+   */
+  audience?: Audience | undefined;
   /**
    * Durable-layer scope: "global" (default) → the shared durable file
    * (~/.pi/agent/harness-state.md); "project" → the per-project file
@@ -207,6 +229,10 @@ export type Delta =
       /** Optional verification command (see HarnessItem.check). Agent surfaces
        *  may propose it; executing it is gated by trust (checks.ts). */
       check?: string;
+      /** Audience of the new item. Absent → the configured default
+       *  (`crossModel.defaultAudience`, "model" unless set), passed by the
+       *  caller through applyDeltas' opts. */
+      audience?: Audience;
     }
   | {
       op: "update";
@@ -232,6 +258,9 @@ export type Delta =
        *  agent surface flips provenance to "agent" (a check is executable
        *  content — trust follows the writer). */
       check?: string;
+      /** Switch the item's audience ("shared" ↔ "model"). Absent → keep the
+       *  current one. A `model` audience keeps the item with its current owner. */
+      audience?: Audience;
     }
   | { op: "delete"; id: string; reason: string };
 
@@ -240,6 +269,34 @@ export type AppliedDelta =
   | { op: "create"; item: HarnessItem }
   | { op: "update"; before: HarnessItem; after: HarnessItem }
   | { op: "delete"; id: string; reason: string };
+
+/** One touched item, as a mutation batch left it (see MutationAudit). */
+export interface MutationOp {
+  /** The delta's op, or "stamp" for the one-time audience migration. */
+  op: Delta["op"] | "stamp";
+  id: string;
+  /** Owner model ("provider/id"; "" = orphan). For a delete: as it was. */
+  owner: string;
+  /** Audience as the batch left it (for a delete: as it was). */
+  audience: Audience;
+}
+
+/** What one mutation batch records on the `harness-state` entry it persists
+ *  (issue #51). The entry always held the post-batch state, but the ACTOR (the
+ *  model driving the turn) was recorded nowhere, and a deleted item's owner
+ *  vanished with the item — so a cross-model maintenance was not auditable.
+ *  `ops` names owner + audience of every touched item. Written by applyDeltas
+ *  batches and by the audience migration only; bookkeeping paths (keep/drop,
+ *  prune, durable import, orphan adoption, trial decay) keep writing plain
+ *  `{ state, version }` snapshots, byte-identical to before. */
+export interface MutationAudit {
+  /** The model that drove the turn ("provider/id"). Absent for owner surfaces
+   *  (commands, proposers without a model) and when no model is known. */
+  actor?: string;
+  /** Marks the one-time audience migration entry (store.migrateAudience). */
+  migration?: "audience";
+  ops: MutationOp[];
+}
 
 export const KIND_LABEL: Record<ComponentKind, string> = {
   prompt: "Supplemental prompt notes",

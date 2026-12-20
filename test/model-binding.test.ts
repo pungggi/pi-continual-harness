@@ -5,8 +5,12 @@
 //
 // Design (see src/inject.ts): the tools receive NO ctx, so before_agent_start
 // (which always fires first in a turn with ctx.model) caches the active model
-// key; harness_mutate stamps creates from that cache, harness_list filters on
-// it, and renderHarnessBlock injects only items bound to it.
+// key; harness_mutate stamps creates from that cache, and harness_list and
+// renderHarnessBlock filter on it. Since issue #51 that key selects a model's
+// VIEW — the `shared` items plus its own model-bound ones — through the one
+// isVisibleTo rule (src/audience.ts); with nothing shared it is still exactly
+// the owner's items, which is what the pins below exercise. The cross-model
+// cases live in test/cross-model-inject.test.ts and test/cross-model-tools.test.ts.
 
 import { describe, it, expect, beforeEach } from "vitest";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -17,6 +21,7 @@ import { registerInjection, renderHarnessBlock } from "../src/inject.js";
 import { registerTools } from "../src/tools.js";
 import { applyDeltas, getState, reconstruct, setActiveModelKey } from "../src/store.js";
 import { loadConfig, resetConfigCache } from "../src/config.js";
+import { primeDefaultConfig } from "./helpers.js";
 
 type Handler = (event?: unknown, ctx?: unknown) => unknown | Promise<unknown>;
 
@@ -54,15 +59,18 @@ function ctxWithModel(
   return { model: { provider, id, ...(api ? { api } : {}) } };
 }
 
-function reset(): void {
+async function reset(): Promise<void> {
   reconstruct([]);
   setActiveModelKey(undefined);
-  // before_agent_start now reads the injection config; drop any cached config so
-  // these isolation tests don't inherit a stray cache entry from another file.
-  resetConfigCache();
+  // The handlers and both tools read the config (injection, provenance,
+  // crossModel). Prime the cache with the shipped defaults from a NON-EXISTENT
+  // temp path so these tests never read the developer's real
+  // ~/.pi/agent/harness.json (nor inherit a stray cache entry from another
+  // file). A test that needs other settings loads its own temp file after this.
+  await primeDefaultConfig();
 }
 
-describe("renderHarnessBlock — strict per-model isolation", () => {
+describe("renderHarnessBlock — model-bound items stay with their model (strict per-model isolation)", () => {
   beforeEach(reset);
 
   it("shows only the active model's items; a new model id sees a blank block", () => {
@@ -420,59 +428,81 @@ describe("harness_mutate — stamps create with the active model", () => {
   });
 });
 
-describe("harness_mutate — isolation enforces update/delete on the active model", () => {
+describe("harness_mutate — ownership of update/delete (strict only while crossModel is disabled)", () => {
   beforeEach(reset);
 
-  it("rejects an update targeting another model's item (atomic rollback)", async () => {
-    applyDeltas(
-      [
-        {
-          op: "create",
-          kind: "memory",
-          content: "theirs",
-          evidence: "e",
-          ownerModel: "google/gemini",
-        },
-      ],
-      () => {},
-    );
-    const id = getState().items[0]!.id;
-    setActiveModelKey("anthropic/sonnet");
-    const { pi, tools } = fakePi();
-    registerTools(pi);
-    const mutate = tools.get("harness_mutate")!;
-    await expect(
-      (mutate.execute as (...a: unknown[]) => Promise<unknown>)(undefined, {
-        deltas: [{ op: "update", id, content: "hijacked" }],
-      }),
-    ).rejects.toThrow(/owned by/);
-    expect(getState().items[0]!.content).toBe("theirs"); // unchanged (rolled back)
+  // Since issue #51 any model may update or delete any item BY DEFAULT (the
+  // audited entry records actor and owner). The pre-0.26 rejection below
+  // survives only with `crossModel.enabled: false`, which restores the strict
+  // isolation whole — so both tests pin that mode.
+  it("crossModel disabled: rejects an update targeting another model's item (atomic rollback)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pi-ch-iso-"));
+    writeFileSync(join(dir, "harness.json"), JSON.stringify({ crossModel: { enabled: false } }));
+    resetConfigCache(); // override the default path reset() primed
+    await loadConfig(join(dir, "harness.json"));
+    try {
+      applyDeltas(
+        [
+          {
+            op: "create",
+            kind: "memory",
+            content: "theirs",
+            evidence: "e",
+            ownerModel: "google/gemini",
+          },
+        ],
+        () => {},
+      );
+      const id = getState().items[0]!.id;
+      setActiveModelKey("anthropic/sonnet");
+      const { pi, tools } = fakePi();
+      registerTools(pi);
+      const mutate = tools.get("harness_mutate")!;
+      await expect(
+        (mutate.execute as (...a: unknown[]) => Promise<unknown>)(undefined, {
+          deltas: [{ op: "update", id, content: "hijacked" }],
+        }),
+      ).rejects.toThrow(/owned by/);
+      expect(getState().items[0]!.content).toBe("theirs"); // unchanged (rolled back)
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      resetConfigCache();
+    }
   });
 
-  it("rejects a delete targeting another model's item", async () => {
-    applyDeltas(
-      [
-        {
-          op: "create",
-          kind: "memory",
-          content: "theirs",
-          evidence: "e",
-          ownerModel: "google/gemini",
-        },
-      ],
-      () => {},
-    );
-    const id = getState().items[0]!.id;
-    setActiveModelKey("anthropic/sonnet");
-    const { pi, tools } = fakePi();
-    registerTools(pi);
-    const mutate = tools.get("harness_mutate")!;
-    await expect(
-      (mutate.execute as (...a: unknown[]) => Promise<unknown>)(undefined, {
-        deltas: [{ op: "delete", id, reason: "cross-model" }],
-      }),
-    ).rejects.toThrow(/owned by/);
-    expect(getState().items).toHaveLength(1); // not deleted
+  it("crossModel disabled: rejects a delete targeting another model's item", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pi-ch-iso2-"));
+    writeFileSync(join(dir, "harness.json"), JSON.stringify({ crossModel: { enabled: false } }));
+    resetConfigCache(); // override the default path reset() primed
+    await loadConfig(join(dir, "harness.json"));
+    try {
+      applyDeltas(
+        [
+          {
+            op: "create",
+            kind: "memory",
+            content: "theirs",
+            evidence: "e",
+            ownerModel: "google/gemini",
+          },
+        ],
+        () => {},
+      );
+      const id = getState().items[0]!.id;
+      setActiveModelKey("anthropic/sonnet");
+      const { pi, tools } = fakePi();
+      registerTools(pi);
+      const mutate = tools.get("harness_mutate")!;
+      await expect(
+        (mutate.execute as (...a: unknown[]) => Promise<unknown>)(undefined, {
+          deltas: [{ op: "delete", id, reason: "cross-model" }],
+        }),
+      ).rejects.toThrow(/owned by/);
+      expect(getState().items).toHaveLength(1); // not deleted
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      resetConfigCache();
+    }
   });
 
   it("allows update of the active model's own items", async () => {
@@ -500,7 +530,7 @@ describe("harness_mutate — isolation enforces update/delete on the active mode
   });
 });
 
-describe("harness_list — model filtering", () => {
+describe("harness_list — the active model's view (shared + own), '*' and an explicit id", () => {
   beforeEach(reset);
 
   async function list(
@@ -514,7 +544,7 @@ describe("harness_list — model filtering", () => {
     return res.content[0]!.text;
   }
 
-  it("defaults to the active model; '*' returns all; an explicit id filters", async () => {
+  it("defaults to the active model's view; '*' returns all; an explicit id is that model's view", async () => {
     applyDeltas(
       [
         {
@@ -539,7 +569,7 @@ describe("harness_list — model filtering", () => {
     registerTools(pi);
     const listTool = tools.get("harness_list")!;
 
-    // default = active model only
+    // default = the active model's view (its own items; nothing is shared here)
     let text = await list(listTool, {});
     expect(text).toContain("mine");
     expect(text).not.toContain("theirs");
@@ -549,7 +579,7 @@ describe("harness_list — model filtering", () => {
     expect(text).toContain("mine");
     expect(text).toContain("theirs");
 
-    // explicit other model
+    // another model's view (explicit id)
     text = await list(listTool, { model: "google/gemini" });
     expect(text).not.toContain("mine");
     expect(text).toContain("theirs");

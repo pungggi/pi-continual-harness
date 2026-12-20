@@ -10,6 +10,10 @@
 //    (notify-only, never mutates; `enabled: false` opts back
 //    out). autoRefine / outcomeImportance / injection / proposer: unchanged
 //    (see below).
+//  - crossModel (issue #51): items marked `shared` inject under every model and
+//    any model can maintain any item. ON by default; `enabled: false` restores
+//    the pre-0.26 strict per-model isolation. `defaultAudience` picks the
+//    audience of creates that omit it ("model" unless set).
 //
 // Robust by design: missing or malformed file → DEFAULT_CONFIG, never throws.
 // Unknown keys are ignored (e.g. the removed pre-0.9.0 `durableScope`).
@@ -26,7 +30,12 @@ import {
 } from "./store.js";
 import { DEFAULT_INJECTION, normalizeInjection, type NormalizedInjection } from "./select.js";
 import { DEDUPE_THRESHOLD } from "./similarity.js";
-import { DEFAULT_PROVENANCE, normalizeProvenance, type NormalizedProvenance } from "./types.js";
+import {
+  DEFAULT_PROVENANCE,
+  normalizeProvenance,
+  type Audience,
+  type NormalizedProvenance,
+} from "./types.js";
 
 export const DEFAULT_EVERY_TURNS = 25;
 export const DEFAULT_AUTO_EVERY_TURNS = 100;
@@ -104,6 +113,20 @@ export interface NormalizedIssueProposer {
   /** Append the cross-package section to the /refine steering prompt.
    *  Default true; `false` restores the pre-0.25.0 prompt byte for byte. */
   refineHint: boolean;
+}
+
+/** Resolved cross-model policy (issue #51). Populated by loadConfig, so the
+ *  value here is always fully-populated. */
+export interface NormalizedCrossModel {
+  /** Master switch, default true. `false` restores the pre-0.26 strict
+   *  per-model isolation COMPLETELY: only a model's own items are injected and
+   *  listed by default, only the owner model may update or delete an item (the
+   *  two-model ownership error returns), `audience` is ignored at the tool
+   *  boundary, and the audience migration is skipped. */
+  enabled: boolean;
+  /** Audience of a create whose delta omits `audience`. Default "model":
+   *  nothing reaches other models until it is declared general. */
+  defaultAudience: Audience;
 }
 
 export interface HarnessConfig {
@@ -198,9 +221,18 @@ export interface HarnessConfig {
    *  true). Filing always asks first — there is no config for that. Resolved by
    *  loadConfig. */
   issueProposer?: NormalizedIssueProposer;
+  /** Cross-model items (issue #51): the master switch and the audience of
+   *  creates that omit it. Resolved by loadConfig, so the value here is always
+   *  fully-populated. See src/audience.ts and docs/PLAN-cross-model.md. */
+  crossModel?: NormalizedCrossModel;
 }
 
 export const DEFAULT_ISSUE_PROPOSER: NormalizedIssueProposer = { repos: {}, refineHint: true };
+
+export const DEFAULT_CROSS_MODEL: NormalizedCrossModel = {
+  enabled: true,
+  defaultAudience: "model",
+};
 
 export const DEFAULT_CONFIG: HarnessConfig = {
   autoImport: false,
@@ -248,6 +280,12 @@ export const DEFAULT_CONFIG: HarnessConfig = {
   // line mutates nothing), and no repository is known until the user maps
   // one — the steered agent resolves the target itself otherwise.
   issueProposer: DEFAULT_ISSUE_PROPOSER,
+  // Cross-model items (issue #51) ON: model-agnostic lessons marked `shared`
+  // inject under every model and any model can maintain any item, with the
+  // actor and owner recorded on the audited entry. New creates default to
+  // `model`, so nothing crosses models until it is declared general.
+  // `crossModel.enabled: false` restores the pre-0.26 isolation completely.
+  crossModel: DEFAULT_CROSS_MODEL,
   // ON by default: importance-ordered, maxPerKind 10, maxTokens 1500. A no-op
   // for small stores; protective as the harness accumulates. Opt out with
   // `injection.enabled: false`. See src/select.ts.
@@ -352,6 +390,22 @@ function mergeConfig(over: Partial<HarnessConfig>): HarnessConfig {
       maxPerRun: coerceMinTurns(over.checks?.maxPerRun, DEFAULT_CHECK_MAX_PER_RUN),
     },
     issueProposer: normalizeIssueProposer(over.issueProposer),
+    // Defensive like every resolved block: a non-object or malformed
+    // `crossModel` degrades to the defaults (the feature stays on, the
+    // default audience stays "model") rather than throwing.
+    crossModel: normalizeCrossModel(over.crossModel),
+  };
+}
+
+/** Resolve a (possibly partial / malformed) `crossModel` block (issue #51).
+ *  Only an explicit boolean `false` disables the feature and only the exact
+ *  string "shared" changes the default audience; anything else (a non-object
+ *  block, "yes", 1, a future enum value) keeps the shipped defaults. */
+export function normalizeCrossModel(raw: unknown): NormalizedCrossModel {
+  if (!isPlainObject(raw)) return DEFAULT_CROSS_MODEL;
+  return {
+    enabled: raw.enabled !== false,
+    defaultAudience: raw.defaultAudience === "shared" ? "shared" : "model",
   };
 }
 

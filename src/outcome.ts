@@ -23,7 +23,8 @@
 // into findReferences() so it is unit-testable without a live pi runtime.
 
 import type { ExtensionAPI, ExtensionContext, TurnEndEvent } from "@earendil-works/pi-coding-agent";
-import { DEFAULT_REF_BUMP, loadConfig } from "./config.js";
+import { isVisibleTo } from "./audience.js";
+import { DEFAULT_CROSS_MODEL, DEFAULT_REF_BUMP, loadConfig } from "./config.js";
 import { turnEndedBadly } from "./auto-refine.js";
 import { bumpImportance, getState, makePersist, modelKey } from "./store.js";
 import { messageText } from "./refine.js";
@@ -89,17 +90,29 @@ export async function handleOutcomeTurnEnd(
   const text = fresh.map((e) => messageText(e.message?.content)).join("\n");
   if (!text.trim()) return;
 
-  // Only the active model's items are injected, so only those can be cited.
-  // Filter accordingly; an unknown model → no candidates → no bumps.
+  // Only what the active model is INJECTED can honestly be cited, so the
+  // citable set is exactly the injection's audience rule (src/audience.ts):
+  // this model's own items plus the `shared` ones, whoever created them — a
+  // shared lesson that helped this model is evidence for it, and the bump
+  // is what keeps it high-importance for every model. A model-bound item of
+  // another model was never in this prompt: citing its id is ignored. An
+  // unknown model → the shared items only. `crossModel.enabled: false` makes
+  // shared items model-bound again, i.e. citable by their owner only.
+  // (loadConfig always resolves the block; the fallback only names the
+  // default for a partial config a direct caller could hand in.)
   const key = modelKey(ctx.model);
-  const activeIds = new Set(
-    key === undefined
-      ? []
-      : getState()
-          .items.filter((i) => i.active && i.ownerModel === key)
-          .map((i) => i.id),
+  const citable = new Set(
+    getState()
+      .items.filter(
+        (i) =>
+          i.active &&
+          isVisibleTo(i, key, {
+            crossModel: config.crossModel?.enabled ?? DEFAULT_CROSS_MODEL.enabled,
+          }),
+      )
+      .map((i) => i.id),
   );
-  const refs = findReferences(text, activeIds);
+  const refs = findReferences(text, citable);
   if (refs.length === 0) return;
 
   let bumped = 0;

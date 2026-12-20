@@ -25,8 +25,27 @@ export type {
   Delta,
   HarnessItem,
   HarnessState,
+  MutationAudit,
+  MutationOp,
   SupportInfo,
 } from "./types.js";
+
+// Item audience (issue #51, Option C): `shared` items inject under every model,
+// `model` items only under their owner's binding key. The pure predicates are
+// the ONE visibility rule every surface shares (injection, harness_list,
+// lessons, outcome, status) — companions reuse them instead of comparing
+// `ownerModel` themselves. Re-exported for tests and companion packages.
+export {
+  AUDIENCE_VALUES,
+  type Audience,
+} from "./types.js";
+export {
+  DEFAULT_AUDIENCE,
+  audienceOf,
+  duplicateKey,
+  isVisibleTo,
+  type VisibilityOptions,
+} from "./audience.js";
 
 // Public extension API: other extensions can register their own delta proposer
 // (see src/proposer.ts) and it becomes selectable via /refine --proposer <name>
@@ -49,6 +68,7 @@ export {
   type ProposedDelta,
   type ProposeResult,
   type SimilarityResult,
+  type SteeringPromptOptions,
 } from "./proposer.js";
 
 // Harnessing-level recursion (Harness², arXiv 2610.14224): evidence-gated
@@ -63,7 +83,15 @@ export {
   type RefineRun,
 } from "./lessons.js";
 export { mergeSupport, renderSupport, parseSupport } from "./store.js";
-export { DEFAULT_ISSUE_PROPOSER, DEFAULT_REFINE_NOOP_SKIP } from "./config.js";
+// The one-time audience migration (issue #51): stamps `audience: "model"` on
+// un-migrated items and persists ONE audited entry. Re-exported so companions
+// and tests can verify the migration without reaching into internal paths.
+export { migrateAudience } from "./store.js";
+export {
+  DEFAULT_CROSS_MODEL,
+  DEFAULT_ISSUE_PROPOSER,
+  DEFAULT_REFINE_NOOP_SKIP,
+} from "./config.js";
 
 // Calibration corpus exporter (pi-reflex contract §4, formerly pi-jev). Re-exported so companion
 // packages can build corpora from exported session branches without reaching
@@ -105,6 +133,9 @@ export {
   preview,
   renderListReport,
   selectListItems,
+  tallyAudience,
+  type AudienceCount,
+  type AudienceTally,
   type ListOptions,
   type ListScope,
 } from "./list.js";
@@ -202,6 +233,12 @@ export {
 // source selection. Re-exported for tests and companion packages without
 // reaching into internal paths.
 export { ADOPT_BATCH_CAP, buildAdoptPrompt, selectAdoptSource } from "./harness.js";
+
+// /harness share (issue #51): the reviewable path from a model-bound item to
+// a `shared` one. The pure steering-prompt builder (the agent classifies
+// every active model-bound item generalizes vs stays) and the candidate
+// selection it lists. Re-exported for tests and companion packages.
+export { buildSharePrompt, selectShareCandidates } from "./harness.js";
 
 // Cross-package issue proposer (0.25.0, issues.ts): pure candidate detection
 // (paths + packages outside the cwd), the ask-first steering prompt, and the

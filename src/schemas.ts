@@ -18,7 +18,7 @@ import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 // startup graph (see module header). It remains a peerDependency for exactly
 // this typing plus companion packages that build schemas themselves.
 import type { TSchema } from "typebox";
-import { KIND_VALUES } from "./types.js";
+import { AUDIENCE_VALUES, KIND_VALUES } from "./types.js";
 
 // Re-exported for existing imports (tests, companions); the one list now
 // lives in types.ts so every module shares it.
@@ -84,6 +84,10 @@ const CreateShape = {
       description:
         "Optional one-line shell command verifying this item (exit 0 = holds), e.g. 'npm run typecheck'. Auto-runs at /refine only once owner-trusted; until then only via /harness check.",
     },
+    audience: stringEnum(AUDIENCE_VALUES, {
+      description:
+        'Audience: "shared" injects the item under every model. Omit for a note specific to this model.',
+    }),
   },
   required: ["op", "kind", "content", "evidence"],
 };
@@ -107,6 +111,7 @@ const UpdateShape = {
       description:
         'Replaces the check command ("" clears it). Writing one re-marks the item agent-authored (unverified).',
     },
+    audience: stringEnum(AUDIENCE_VALUES, { description: "Change the audience." }),
   },
   required: ["op", "id"],
 };
@@ -141,6 +146,12 @@ const ItemSchema = {
     importance: { type: "number" },
     active: { type: "boolean" },
     ownerModel: { type: "string" },
+    // Issue #51: the item's audience. REQUIRED on the output item: the tool
+    // always emits it, resolved through audienceOf — an absent field on a
+    // legacy item is reported as "model", so a script never has to re-implement
+    // the absent-means-model rule. (On the INPUT side it is optional, like on
+    // pre-0.26 snapshots and imported items.)
+    audience: stringEnum(AUDIENCE_VALUES),
     scope: stringEnum(["global", "project"]),
     project: { type: "string" },
     provenance: stringEnum(["owner", "agent"], {
@@ -177,18 +188,44 @@ const ItemSchema = {
     "importance",
     "active",
     "ownerModel",
+    "audience",
     "createdAt",
     "updatedAt",
   ],
 };
 
+/** One owner's line of the harness_list tally: how many of its items are
+ *  shared and how many are model-bound. */
+const AudienceCountSchema = {
+  type: "object",
+  properties: {
+    shared: { type: "number" },
+    model: { type: "number" },
+  },
+  required: ["shared", "model"],
+};
+
+// Issue #51: `tally` counts the WHOLE store by audience — in total and per
+// owner key — as data for codemode scripts and ctx.executeTool() callers (the
+// text's trailing `Tally:` line). The owners map uses `additionalProperties`
+// rather than TypeBox Record's `patternProperties` on purpose: pi-codemode
+// renders the former as an index signature and silently drops the latter.
 const ListOutputSchema = {
   type: "object",
   properties: {
     count: { type: "number" },
     items: { type: "array", items: ItemSchema },
+    tally: {
+      type: "object",
+      properties: {
+        owners: { type: "object", additionalProperties: AudienceCountSchema },
+        shared: { type: "number" },
+        model: { type: "number" },
+      },
+      required: ["owners", "shared", "model"],
+    },
   },
-  required: ["count", "items"],
+  required: ["count", "items", "tally"],
 };
 
 const MutateOutputSchema = {
@@ -206,9 +243,13 @@ const ListParams = {
   type: "object",
   properties: {
     kind: stringEnum(KIND_VALUES),
+    // `model` selects a VIEW, not an owner filter (issue #51): the shared
+    // items plus the items of that model. Wording is budgeted: harness_list
+    // is pinned at 130 declared tokens (test/schemas.test.ts).
     model: {
       type: "string",
-      description: "Owner model as provider/id; omit = the active model; * = all models.",
+      description:
+        "Model view as provider/id (its items + shared); omit = the active model; * = all.",
     },
   },
 };
@@ -258,7 +299,7 @@ export function harnessListTool(
     name: "harness_list",
     label: "List harness state",
     description:
-      "List items in the Continual Harness state (self-improved prompt notes, memory, skill descriptions, sub-agent specs), optionally by kind and owner model.",
+      "List items in the Continual Harness state (self-improved prompt notes, memory, skill descriptions, sub-agent specs), optionally by kind and model view.",
     promptSnippet: "Read Continual Harness self-improvement state",
     promptGuidelines: [
       "Call harness_list before proposing changes so you operate on current state.",

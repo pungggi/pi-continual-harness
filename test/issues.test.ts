@@ -403,9 +403,14 @@ describe("refine integration — the hint in the steering prompt", () => {
       refineIssueHint({ issueProposer: { repos: {}, refineHint: false } }),
     );
 
-  // The 0.24.0 steering prompt, byte for byte. Pinned so "hint off" can never
-  // drift into "hint on by default" — the default path must stay opt-out.
-  const PRE_025_PROMPT = [
+  // The steering prompt with the hint OFF, byte for byte: the 0.24.0 text
+  // plus the ONE audience line 0.26 added (issue #51). Pinned so three things
+  // can never drift: "hint off" stays byte-stable (the default path is
+  // opt-out), the audience rule stays ONE line (it rides on every /refine),
+  // and nothing else grows.
+  const AUDIENCE_RULE =
+    'Audience: set "audience": "shared" on a create that holds for every model (toolchain, workflow, owner preferences). Leave it out for a note about this model\'s own quirks.';
+  const BASE_PROMPT = [
     "/refine (online self-improvement, last 25 turns as evidence)",
     "",
     "Review the trajectory evidence below. Identify DURABLE, REUSABLE corrections — things that will help in future turns, not one-off fixes. Then update the Continual Harness state.",
@@ -420,6 +425,7 @@ describe("refine integration — the hint in the steering prompt", () => {
     '- DOMAIN-SPECIFIC (knowledge, procedures, constraints of THIS project): create with scope "project" (it is stamped to this session\'s project).',
     "A trajectory may justify either, both, or neither — never force a domain fact into a global note.",
     "",
+    AUDIENCE_RULE,
     "Constraints: never rewrite the whole store; ground every change in evidence; if nothing durable is worth recording, say so and do nothing.",
     'Evidence must point at the trajectory itself — a command, a path, a verbatim line, an error — never self-reported success ("worked perfectly" with nothing quoted is not evidence).',
     "",
@@ -429,21 +435,54 @@ describe("refine integration — the hint in the steering prompt", () => {
     evidence,
   ].join("\n");
 
-  it("with the hint OFF the prompt is byte-identical to the pre-0.25.0 one", () => {
-    expect(off()).toBe(PRE_025_PROMPT);
+  it("with the hint OFF the prompt is byte-identical to the pre-0.25.0 text plus exactly one audience line", () => {
+    expect(off()).toBe(BASE_PROMPT);
     // The legacy 3-arg call (no hint argument) is the same bytes.
-    expect(buildSteeringPrompt(evidence, 25, lessons)).toBe(PRE_025_PROMPT);
-    expect(buildSteeringPrompt(evidence, 25, lessons, "")).toBe(PRE_025_PROMPT);
+    expect(buildSteeringPrompt(evidence, 25, lessons)).toBe(BASE_PROMPT);
+    expect(buildSteeringPrompt(evidence, 25, lessons, "")).toBe(BASE_PROMPT);
     expect(off()).not.toContain("Cross-package findings");
+    // The audience rule (0.26, issue #51): ONE line, placed right after the
+    // scope block and before the constraints — never more.
+    const lines = BASE_PROMPT.split("\n");
+    expect(lines.filter((l) => l.includes("audience"))).toEqual([AUDIENCE_RULE]);
+    const constraints = lines.findIndex((l) => l.startsWith("Constraints:"));
+    expect(lines.indexOf(AUDIENCE_RULE)).toBe(constraints - 1);
   });
 
-  it("with the hint ON the prompt is the old one plus exactly the hint section", () => {
+  // Review M2 (issue #51): with `crossModel.enabled: false` the tool boundary
+  // strips `audience`, so the prompt drops the rule — and ONLY the rule: the
+  // rest stays byte-identical, hint off or on.
+  it("with crossModel.enabled false the audience line is gone and nothing else changes", async () => {
+    const noHint = { issueProposer: { repos: {}, refineHint: false } };
+    const off = buildSteeringPrompt(evidence, 25, lessons, refineIssueHint(noHint), {
+      crossModel: false,
+    });
+    expect(off).toBe(BASE_PROMPT.replace(`\n${AUDIENCE_RULE}\n`, "\n"));
+    expect(off).not.toContain('"audience"');
+    expect(off.split("\n").filter((l) => l.startsWith("Audience:"))).toEqual([]);
+    // The steering proposer reads the switch from the config, like the hint gate.
+    const steered = await steeringProposer.propose({
+      evidence,
+      state: { items: [] },
+      lookback: 25,
+      lessons,
+      config: { crossModel: { enabled: false, defaultAudience: "model" }, ...noHint },
+    });
+    expect(steered.steeringMessage).toBe(off);
+    // Hint ON: the same prompt plus exactly the hint section.
+    const hint = refineIssueHint(undefined);
+    expect(buildSteeringPrompt(evidence, 25, lessons, hint, { crossModel: false })).toBe(
+      off.replace("\n## Trajectory evidence", `\n${hint}\n\n## Trajectory evidence`),
+    );
+  });
+
+  it("with the hint ON the prompt is BASE_PROMPT plus exactly the hint section", () => {
     const hint = refineIssueHint(undefined);
     const on = buildSteeringPrompt(evidence, 25, lessons, hint);
     expect(on).toBe(
-      PRE_025_PROMPT.replace("\n## Trajectory evidence", `\n${hint}\n\n## Trajectory evidence`),
+      BASE_PROMPT.replace("\n## Trajectory evidence", `\n${hint}\n\n## Trajectory evidence`),
     );
-    expect(on.startsWith(PRE_025_PROMPT.split("\n## Trajectory evidence")[0]!)).toBe(true);
+    expect(on.startsWith(BASE_PROMPT.split("\n## Trajectory evidence")[0]!)).toBe(true);
     expect(on.endsWith(`\n\n## Trajectory evidence\n${evidence}`)).toBe(true);
   });
 

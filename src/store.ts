@@ -14,13 +14,17 @@ import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { KIND_LABEL, KIND_ORDER } from "./types.js";
+import { DEFAULT_AUDIENCE, audienceOf } from "./audience.js";
 import { detectRecreate, recordRemoval } from "./tombstones.js";
 import type {
   AppliedDelta,
+  Audience,
   ComponentKind,
   Delta,
   HarnessItem,
   HarnessState,
+  MutationAudit,
+  MutationOp,
   Provenance,
   SupportInfo,
   TrialDecayPlan,
@@ -36,17 +40,32 @@ const STATE_ENTRY = "harness-state";
 const REFINE_ENTRY = "harness-refinement";
 
 /** The snapshot-persist callback every mutating store API takes: hands the
- *  post-mutation state + version to the session branch. */
-export type PersistFn = (snapshot: HarnessState, version: number) => void;
+ *  post-mutation state + version to the session branch. The optional `audit`
+ *  (issue #51) is the MutationAudit of the batch that produced the snapshot —
+ *  passed by applyDeltas and the audience migration only; every bookkeeping
+ *  path (keep/drop, prune, durable import, orphan adoption, trial decay)
+ *  persists without one, so its entries stay plain `{ state, version }`. */
+export type PersistFn = (snapshot: HarnessState, version: number, audit?: MutationAudit) => void;
 
 /** Build the standard persist callback over a pi-like API: every snapshot
  *  lands on the session branch as a `harness-state` custom entry, which is
  *  what makes each mutation /tree-rollback-able. THE definition point of the
  *  entry-type literal for writers (readers use STATE_ENTRY directly) — the
  *  ~10 former inline `pi.appendEntry("harness-state", …)` copies each carried
- *  a silent-restore-break typo risk. */
+ *  a silent-restore-break typo risk.
+ *
+ *  A batch that hands an audit adds it to the entry as `mutation` (actor +
+ *  one op per touched item). The key is additive: a snapshot persisted
+ *  without an audit is written byte-identically to before, so old branches
+ *  and `/tree` rollback need no migration. */
 export function makePersist(pi: { appendEntry(type: string, data: unknown): unknown }): PersistFn {
-  return (snapshot, ver) => pi.appendEntry(STATE_ENTRY, { state: snapshot, version: ver });
+  return (snapshot, ver, audit) =>
+    pi.appendEntry(
+      STATE_ENTRY,
+      audit
+        ? { state: snapshot, version: ver, mutation: audit }
+        : { state: snapshot, version: ver },
+    );
 }
 
 export const DEFAULT_DURABLE_PATH = join(homedir(), ".pi", "agent", "harness-state.md");
@@ -63,12 +82,20 @@ let version = 0;
 
 // ---- model binding -------------------------------------------------------
 //
-// Items are strictly per-model (ownerModel = "provider/id"). The model-facing
-// tools (harness_list / harness_mutate) receive NO ctx, so they cannot read
-// the active model at execute time. before_agent_start always fires first in a
-// turn WITH ctx.model, so it caches the active key here; the tools then read
-// the cache to stamp/filter. Undefined cache (no turn started) is treated as
-// "model unknown" — tools fall back gracefully (create orphans, list all).
+// Every item records the model that created it (ownerModel = "provider/id").
+// Ownership decides INJECTION (a `model` item is injected only for its
+// owner; a `shared` one under every model, see audience.ts) — never who may
+// EDIT: since issue #51 any model can update, deactivate or delete any item,
+// and the audited entry records actor and owner (applyDeltas). The strict
+// owner check survives only as the `crossModel.enabled: false` opt-out
+// (applyDeltas' strictOwnership).
+//
+// The model-facing tools (harness_list / harness_mutate) receive NO ctx, so
+// they cannot read the active model at execute time. before_agent_start always
+// fires first in a turn WITH ctx.model, so it caches the active key here; the
+// tools then read the cache to stamp/filter. Undefined cache (no turn
+// started) is treated as "model unknown" — tools fall back gracefully
+// (create orphans, list all).
 let activeModelKey: string | undefined;
 
 // Same pattern for the session's project slug: the durable-layer stamp for
@@ -138,19 +165,40 @@ function clamp(n: number): number {
   return Math.max(0, Math.min(1, n));
 }
 
+/** Options of applyOne / applyDeltas. */
+interface ApplyOptions {
+  /** The WRITING SURFACE's trust class (see applyOne). */
+  authoredBy?: Provenance;
+  /** Audience stamped on a create whose delta omits it (the configured
+   *  `crossModel.defaultAudience`); "model" when unset. */
+  defaultAudience?: Audience;
+  /** Restore the pre-0.26 owner check on update/delete (see assertOwnsItem).
+   *  Off by default: any model may maintain any item. */
+  strictOwnership?: boolean;
+}
+
+/** One applied delta paired with the audit op it contributes to the batch's
+ *  MutationAudit (internal to applyDeltas — the public AppliedDelta type is
+ *  unchanged). */
+interface AppliedWithOp {
+  applied: AppliedDelta;
+  op: MutationOp;
+}
+
 /** Apply a single delta against the in-memory state. Does not persist.
- *  `actorModel`, when set, stamps creates and restricts update/delete to that
- *  model's items (per-model isolation at the model-facing tool boundary).
+ *  Returns the applied delta plus the audit op naming the touched item's
+ *  owner and audience as the batch leaves it.
+ *  `actorModel`, when set, is the model driving the turn: it stamps creates
+ *  (items whose delta names no owner) and is recorded as the audit's actor.
+ *  It restricts update/delete to that model's items ONLY when
+ *  `opts.strictOwnership` is set (the `crossModel.enabled: false` opt-out) —
+ *  by default any model can maintain any item.
  *  `opts.authoredBy`, when set, is the WRITING SURFACE's trust class: creates
  *  stamp it, and updates flip an item's provenance to it ONLY when the delta
  *  rewrites content (provenance = last content write). The flip only ever
  *  moves trusted → agent, so an agent edit can never upgrade trust; owner
  *  surfaces pass no opts and never stamp (absence = trusted). */
-function applyOne(
-  delta: Delta,
-  actorModel?: string,
-  opts?: { authoredBy?: Provenance },
-): AppliedDelta {
+function applyOne(delta: Delta, actorModel?: string, opts?: ApplyOptions): AppliedWithOp {
   if (delta.op === "create") {
     const now = Date.now();
     const item: HarnessItem = {
@@ -163,6 +211,10 @@ function applyOne(
       // Owner: explicit delta wins; else the actor model; else orphan (""),
       // adopted by the active model on first contact.
       ownerModel: delta.ownerModel ?? actorModel ?? "",
+      // Audience: explicit delta wins; else the caller's default
+      // (crossModel.defaultAudience); else "model". Always stamped, so a
+      // created item never relies on the absent-means-"model" legacy reading.
+      audience: delta.audience ?? opts?.defaultAudience ?? DEFAULT_AUDIENCE,
       // Durable-layer scope: global unless the delta says project (which
       // requires a slug — explicit or the cached session slug).
       scope: "global",
@@ -178,17 +230,37 @@ function applyOne(
     const recreates = detectRecreate(delta.kind, delta.content);
     if (recreates !== undefined) item.support = { recreates };
     state.items.push(item);
-    return { op: "create", item };
+    return {
+      applied: { op: "create", item },
+      op: { op: "create", id: item.id, owner: item.ownerModel, audience: audienceOf(item) },
+    };
   }
 
   if (delta.op === "update") {
     const idx = state.items.findIndex((i) => i.id === delta.id);
     if (idx < 0) throw new Error(`update: no item with id ${delta.id}`);
     const before = state.items[idx]!;
-    // Per-model isolation: when an actor model is known, a mutation may only
-    // touch that model's items. Cross-model maintenance paths (the dedupe
-    // proposer, /harness keep|drop|prune) call applyDeltas with no actor.
-    assertOwnsItem("update", delta.id, before, actorModel);
+    assertOwnsItem("update", delta.id, before, actorModel, opts?.strictOwnership);
+    // `updatedAt` is the DECAY PROXY: decayAfterDays and the trial pass read it
+    // as "when was this item last worth something", which is why
+    // migrateAudience and applyTrialDecay leave it alone. An update that
+    // switches ONLY the audience is not a content edit either — the item says
+    // the same thing to one model or to all of them — so it keeps the
+    // previous stamp. Without this, `/harness share --all` restarted the
+    // decayAfterDays window of every item it shared (review L6). Any other
+    // field on the delta (content, evidence, importance, active, scope,
+    // support, check) still stamps now. ownerModel is deliberately absent
+    // from that list: a reassignment is bookkeeping, like adoptOrphans, which
+    // leaves updatedAt alone too.
+    const audienceOnly =
+      delta.audience !== undefined &&
+      delta.content === undefined &&
+      delta.evidence === undefined &&
+      delta.importance === undefined &&
+      delta.active === undefined &&
+      delta.scope === undefined &&
+      delta.support === undefined &&
+      delta.check === undefined;
     const after: HarnessItem = {
       ...before,
       content: delta.content ?? before.content,
@@ -196,6 +268,10 @@ function applyOne(
       importance: clamp(delta.importance ?? before.importance),
       active: delta.active ?? before.active,
       ownerModel: delta.ownerModel ?? before.ownerModel,
+      // Audience is set ONLY when the delta carries it: absent keeps whatever
+      // the item has (shared stays shared, absent stays absent). A switch to
+      // "model" keeps the item with its current owner.
+      ...(delta.audience !== undefined ? { audience: delta.audience } : {}),
       // Support counters: replace semantics, like every other optional field.
       // Server-side only (dedupe carries absorbed support onto the keeper);
       // the model-facing tool schema does not expose it.
@@ -207,7 +283,7 @@ function applyOne(
           ? { check: undefined }
           : { check: delta.check }
         : { check: before.check }),
-      updatedAt: Date.now(),
+      updatedAt: audienceOnly ? before.updatedAt : Date.now(),
     };
     applyDeltaScope(after, delta);
     // Provenance follows the last CONTENT write: an agent-authored rewrite
@@ -220,13 +296,16 @@ function applyOne(
     if (opts?.authoredBy && (delta.content !== undefined || delta.check !== undefined))
       after.provenance = opts.authoredBy;
     state.items[idx] = after;
-    return { op: "update", before, after };
+    return {
+      applied: { op: "update", before, after },
+      op: { op: "update", id: after.id, owner: after.ownerModel, audience: audienceOf(after) },
+    };
   }
 
   // delete
   const idx = state.items.findIndex((i) => i.id === delta.id);
   if (idx < 0) throw new Error(`delete: no item with id ${delta.id}`);
-  assertOwnsItem("delete", delta.id, state.items[idx]!, actorModel);
+  assertOwnsItem("delete", delta.id, state.items[idx]!, actorModel, opts?.strictOwnership);
   // Tombstone the removal (recreate detection): kind + content + whatever
   // recreate count the lineage already had, so a later near-identical create
   // carries the FULL history (see tombstones.ts).
@@ -239,7 +318,13 @@ function applyOne(
     },
   ]);
   state.items.splice(idx, 1);
-  return { op: "delete", id: delta.id, reason: delta.reason };
+  return {
+    applied: { op: "delete", id: delta.id, reason: delta.reason },
+    // The removed item is gone from the snapshot, so its owner and audience
+    // are captured HERE — the audit is the only place a deleted foreign item
+    // stays attributable.
+    op: { op: "delete", id: delta.id, owner: removed.ownerModel, audience: audienceOf(removed) },
+  };
 }
 
 /** Stamp a delta's scope onto an item. No-op when the delta is silent about
@@ -264,16 +349,19 @@ function applyDeltaScope(
   item.project = slug;
 }
 
-/** Enforce that `actorModel` owns `item`; no-op when the actor is unknown
- *  (manual / cross-model paths). Throws an audited, rollback-triggering error
- *  otherwise. */
+/** Enforce that `actorModel` owns `item` — ONLY in strict-ownership mode
+ *  (`crossModel.enabled: false`: the pre-0.26 isolation, restored whole).
+ *  No-op otherwise and whenever the actor is unknown (owner surfaces, the
+ *  dedupe proposer, a turn without a model). Throws an audited,
+ *  rollback-triggering error so the whole batch is refused. */
 function assertOwnsItem(
   op: "update" | "delete",
   id: string,
   item: HarnessItem,
   actorModel?: string,
+  strict?: boolean,
 ): void {
-  if (actorModel === undefined) return;
+  if (!strict || actorModel === undefined) return;
   if (item.ownerModel !== actorModel) {
     throw new Error(
       `${op}: item ${id} is owned by ${item.ownerModel || "(orphan)"}, not the active model ${actorModel}`,
@@ -283,29 +371,60 @@ function assertOwnsItem(
 
 /**
  * Apply a batch of deltas. All-or-nothing: if any delta throws, nothing is
- * applied. Returns the applied deltas and the new version. `opts.authoredBy`
- * (see applyOne) is passed by agent surfaces — the harness_mutate tool and
- * /refine's direct-apply proposers — so their creates/rewrites stamp
- * `provenance: "agent"`; owner surfaces omit it.
+ * applied and nothing is persisted. If the PERSIST itself throws (the session
+ * cannot record the entry), memory and version are put back to their pre-batch
+ * values before the error propagates, so nothing ever lives in the store
+ * without its audited entry. Returns the applied deltas.
+ *
+ * One batch = one persist = one audited entry: the MutationAudit handed to
+ * `persist` names the actor (only when `actorModel` is known) and, per applied
+ * delta, the touched item's id, owner and audience as the batch left it. This
+ * is what makes cross-model maintenance attributable — before issue #51 the
+ * actor was recorded nowhere, and a deleted item's owner vanished with it.
+ *
+ * `opts.authoredBy` (see applyOne) is passed by agent surfaces — the
+ * harness_mutate tool and /refine's direct-apply proposers — so their
+ * creates/rewrites stamp `provenance: "agent"`; owner surfaces omit it.
+ * `opts.defaultAudience` is the audience of creates whose delta omits it.
+ * `opts.strictOwnership` restores the pre-0.26 owner check on update/delete.
  */
 export function applyDeltas(
   deltas: Delta[],
   persist: PersistFn,
   actorModel?: string,
-  opts?: { authoredBy?: Provenance },
+  opts?: ApplyOptions,
 ): AppliedDelta[] {
   const snapshotBefore = { items: state.items.map((i) => ({ ...i })) };
-  const applied: AppliedDelta[] = [];
+  const versionBefore = version;
+  const results: AppliedWithOp[] = [];
   try {
-    for (const d of deltas) applied.push(applyOne(d, actorModel, opts));
+    for (const d of deltas) results.push(applyOne(d, actorModel, opts));
   } catch (err) {
     // Roll back in-memory state on failure.
     state = snapshotBefore;
     throw err;
   }
   version += 1;
-  persist(state, version);
-  return applied;
+  // `actor` is omitted (not undefined) when unknown: the entry stays a clean
+  // JSON object and readers can tell "no model drove this" from a key check.
+  const audit: MutationAudit = {
+    ...(actorModel !== undefined ? { actor: actorModel } : {}),
+    ops: results.map((r) => r.op),
+  };
+  try {
+    persist(state, version, audit);
+  } catch (err) {
+    // The snapshot never landed on the branch. Left as it was, the mutation
+    // stayed live with NO audited entry and rode into the next unrelated
+    // snapshot: a change /tree could never undo, because the tree holds no
+    // entry of its own for it (review L3). Roll memory and version back to
+    // what the branch last saw, then let the error surface to the caller —
+    // the batch lands whole (entry included) or not at all.
+    state = snapshotBefore;
+    version = versionBefore;
+    throw err;
+  }
+  return results.map((r) => r.applied);
 }
 
 /** Coerce one salvaged snapshot item into a renderable HarnessItem, or drop
@@ -349,6 +468,11 @@ function normalizeItem(raw: unknown): HarnessItem | undefined {
   // Provenance must be a known trust class; anything else (a corrupt or
   // future-unknown snapshot value) drops the field → trusted.
   if (i.provenance !== "agent" && i.provenance !== "owner") delete item.provenance;
+  // Audience must be a known value; anything else (a corrupt or
+  // future-unknown snapshot value) drops the field → "model" (an absent
+  // audience reads as model-bound, so un-migrated state keeps today's
+  // isolation with no special-casing at the call sites).
+  if (i.audience !== "shared" && i.audience !== "model") delete item.audience;
   // A check must be a non-empty string (the runner executes it verbatim);
   // anything else drops the field rather than storing a corrupt command.
   if (typeof i.check !== "string" || !i.check) delete item.check;
@@ -580,6 +704,37 @@ export function adoptOrphans(key: string, persist: PersistFn): number {
   return adopted;
 }
 
+/** The one-time audience migration (issue #51): stamp `audience: "model"` on
+ *  every item whose audience is absent (every pre-0.26 snapshot) or invalid.
+ *  Returns the number of stamped items.
+ *
+ *  Why "model": an absent audience already READS as "model" (audienceOf), so
+ *  stamping it changes no behavior at all — it only makes the field explicit.
+ *  A blanket "shared" would push stale notes and per-model copies into every
+ *  prompt; sharing stays the deliberate, reviewable path (/harness share).
+ *
+ *  Touches nothing else: no `updatedAt` bump (a stamp is not an edit, and a
+ *  bumped item would restart its own staleness window) and no provenance flip.
+ *  Like decayAndPrune / adoptOrphans, a run with nothing to stamp persists
+ *  nothing (no /tree noise) and does not bump the version. Otherwise ONE
+ *  audited entry carries `{ migration: "audience", ops: [one stamp per item] }`
+ *  and no actor — no model drove it — so `/tree` to the entry before it
+ *  restores a state that behaves identically.
+ *
+ *  Runs from onSessionStart, right after reconstruct; see lifecycle.ts. */
+export function migrateAudience(persist: PersistFn): number {
+  const ops: MutationOp[] = [];
+  for (const item of state.items) {
+    if (item.audience === "shared" || item.audience === "model") continue;
+    item.audience = "model";
+    ops.push({ op: "stamp", id: item.id, owner: item.ownerModel, audience: "model" });
+  }
+  if (ops.length === 0) return 0;
+  version += 1;
+  persist(state, version, { migration: "audience", ops });
+  return ops.length;
+}
+
 export { STATE_ENTRY, REFINE_ENTRY, IMPORTANCE_FLOOR };
 
 // ---- Durable export (composition seam with pi-reflect / pi-mem) -------------
@@ -607,6 +762,13 @@ function renderDurable(items: HarnessItem[]): string {
       // stay byte-identical to pre-check exports).
       if (i.check) lines.push(`  - check: ${i.check}`);
       if (i.ownerModel) lines.push(`  - model: ${i.ownerModel}`);
+      // Audience: only `shared` items carry the sub-line, so files for stores
+      // without shared items stay byte-identical to pre-0.26 exports. Safe
+      // since issue #51's review fix: an absent line no longer un-shares on
+      // import (the live audience stands), so omitting it for model-bound
+      // items loses nothing — not even after `/harness share` and a session
+      // that ends before its export.
+      if (audienceOf(i) === "shared") lines.push("  - audience: shared");
       if (i.scope === "project") lines.push(`  - scope: project (${i.project ?? ""})`);
       // Trust marker: only agent-authored items carry the line, so files for
       // all-trusted stores stay byte-identical to pre-provenance exports.
@@ -744,11 +906,14 @@ export async function exportDurableLayers(
 //
 // Merge semantics (predictable, loss-free by default):
 //   - parsed item whose id matches an existing item → UPDATE in place
-//     (durable wins on content/evidence/importance/owner/scope; reactivated;
-//     createdAt kept). When nothing actually differs the update is a NO-OP —
-//     no version bump, no persist — so repeated imports (and the opt-in
-//     session_start auto-import) stay idempotent and don't spam the tree.
-//   - parsed item with a new/foreign id → CREATE.
+//     (durable wins on content/evidence/importance/owner/scope; on the
+//     audience ONLY when the file carries an explicit `audience:` line — an
+//     item without the line keeps its live audience, see applyImportUpdate;
+//     reactivated; createdAt kept). When nothing actually differs the update
+//     is a NO-OP — no version bump, no persist — so repeated imports (and the
+//     opt-in session_start auto-import) stay idempotent and don't spam the tree.
+//   - parsed item with a new/foreign id → CREATE, stamped with the audience
+//     its line names, else "model".
 //   - items in the store but absent from the file → KEPT by default.
 //     Pass { prune: true } to also drop active items whose id is not in the
 //     file (inactive items are always preserved — the durable export never
@@ -781,6 +946,11 @@ export interface ParsedItem {
   content: string;
   evidence: string;
   ownerModel?: string;
+  /** Parsed from an `audience: shared|model` sub-line. Absent when the file
+   *  carries no known line (legacy files, a hand-edited file, a typo): on
+   *  import that means "the file says nothing" — a live item keeps its
+   *  audience, a created one is model-bound. */
+  audience?: Audience;
   /** Only set when the file carries an explicit `scope:` sub-line. */
   scope?: "global" | "project";
   project?: string;
@@ -819,6 +989,7 @@ const RE_PLAIN_BULLET = /^-\s+(.+)$/;
 const RE_EVIDENCE = /^\s+-\s+evidence:\s*(.*)$/i;
 const RE_CHECK = /^\s+-\s+check:\s+(.+)$/i;
 const RE_MODEL = /^\s+-\s+model:\s*(.*)$/i;
+const RE_AUDIENCE = /^\s+-\s+audience:\s*(.*)$/i;
 const RE_SCOPE = /^\s+-\s+scope:\s*(global|project)\b\s*(?:\(([^)]*)\))?/i;
 const RE_PROVENANCE = /^\s+-\s+provenance:\s*(agent|owner)\s*$/i;
 
@@ -861,6 +1032,18 @@ export function parseDurable(text: string): ParsedItem[] {
     const mdl = line.match(RE_MODEL);
     if (mdl) {
       if (pending) pending.ownerModel = mdl[1]!.trim();
+      continue;
+    }
+
+    const aud = line.match(RE_AUDIENCE);
+    if (aud) {
+      // Case-insensitive like the other sub-lines; anything but the two
+      // known values is IGNORED, i.e. counts as no line at all: the item
+      // keeps its live audience (see applyImportUpdate). A hand-edited typo
+      // can therefore never widen an item's audience, and never crashes an
+      // import.
+      const value = aud[1]!.trim().toLowerCase();
+      if (pending && (value === "shared" || value === "model")) pending.audience = value;
       continue;
     }
 
@@ -980,6 +1163,16 @@ function matchExisting(p: ParsedItem & ScopeInfo, lookups: MergeLookups): Harnes
 function applyImportUpdate(existing: HarnessItem, p: ParsedItem & ScopeInfo, now: number): boolean {
   const importance = clamp(p.importance);
   const ownerModel = p.ownerModel ?? "";
+  // Audience: THE FILE WINS ONLY WHEN IT CARRIES AN EXPLICIT LINE. The export
+  // writes the line for shared items only, so an absent line is not a vote for
+  // "model" — it means "this writer does not know the sub-line". Reading it
+  // as "model" used to un-share silently: with autoImport on, a session that
+  // ended before its turn_end export left a file without the new lines and
+  // the next session_start sync reverted every fresh share; a pi-reflect
+  // rewrite or a 0.25.1 install re-exporting the file did the same (review
+  // M1). So an item without the line keeps its LIVE audience, and only
+  // `audience: shared` / `audience: model` in the file switches it.
+  const fileAudience = p.audience ?? audienceOf(existing);
   // Durable wins; reactivate; keep createdAt. Idempotent imports skip the
   // write (and the persist) when the live item already matches the file.
   const unchanged =
@@ -988,6 +1181,7 @@ function applyImportUpdate(existing: HarnessItem, p: ParsedItem & ScopeInfo, now
     existing.importance === importance &&
     existing.active &&
     existing.ownerModel === ownerModel &&
+    audienceOf(existing) === fileAudience &&
     (existing.scope ?? "global") === p.scope &&
     (existing.scope === "project" ? existing.project : undefined) === p.project &&
     supportEqual(existing.support, p.support) &&
@@ -1004,6 +1198,10 @@ function applyImportUpdate(existing: HarnessItem, p: ParsedItem & ScopeInfo, now
   // (e.g. pi-reflect stripped it) orphans the item so it's adopted by the
   // active model on first contact — matching the documented round-trip.
   existing.ownerModel = ownerModel;
+  // Written only from an explicit line, and then explicitly ("shared" or
+  // "model"): the field is never deleted here. Un-sharing from the file is
+  // therefore `audience: model`, never a missing line.
+  if (p.audience !== undefined) existing.audience = p.audience;
   existing.scope = p.scope;
   if (p.scope === "project" && p.project) existing.project = p.project;
   else delete existing.project;
@@ -1038,6 +1236,11 @@ function applyImportCreate(p: ParsedItem & ScopeInfo, now: number, lookups: Merg
     importance: clamp(p.importance),
     active: true,
     ownerModel: p.ownerModel ?? "",
+    // Stamped explicitly (the line's value, else "model"): an imported item
+    // must never lack the field, or the next session start would write a
+    // migration entry for it — the one-time migration stays one-time only
+    // while every path that adds items stamps the audience.
+    audience: p.audience ?? DEFAULT_AUDIENCE,
     ...(p.scope === "project" && p.project
       ? { scope: "project" as const, project: p.project }
       : { scope: "global" as const }),

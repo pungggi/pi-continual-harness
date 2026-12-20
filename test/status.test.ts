@@ -205,7 +205,11 @@ describe("buildStatusReport — counts, scopes, model annotation", () => {
     expect(r.perKind).toEqual({ prompt: 1, memory: 1, skill: 0, subagent: 0 });
     expect(r.scopeGlobal).toBe(1);
     expect(r.scopeProject).toBe(1);
-    expect(r.model).toEqual({ mine: 2, models: 1, key: "test/main" });
+    // Issue #51: the annotation is what the model is INJECTED (shared + own),
+    // no longer a bare owner count — same numbers while nothing is shared.
+    expect(r.model).toEqual({ visible: 2, shared: 0, own: 2, models: 1, key: "test/main" });
+    expect(r.audience).toEqual({ shared: 0, model: 2 });
+    expect(r.owners).toEqual([{ key: "test/main", shared: 0, model: 2 }]);
   });
 });
 
@@ -422,7 +426,14 @@ describe("renderStatusReport", () => {
     const hint = nextHint(r.hints)!;
     const text = renderStatusReport(r, { durable: " Durable: global none at ~/.x.", hint });
     expect(text).toContain("Harness: 1 active / 1 total — prompt 0, memory 1, skill 0, subagent 0");
-    expect(text).toContain("1 active for [test/main] across 1 model(s)");
+    // Issue #51: the audience band closes line 1; the per-owner tally and the
+    // active model's visibility are their own lines.
+    expect(text).toContain("— scope 1 global / 0 project — audience 0 shared / 1 model.");
+    expect(text).toContain("Owners: test/main (1: 1 model).");
+    expect(text).toContain(
+      "Visible to [test/main]: 1 active (0 shared + 1 own) across 1 model(s).",
+    );
+    expect(text).not.toMatch(/\d+ active for \[/); // the pre-0.26 sentence is gone
     expect(text).toContain(
       "Impact: 0 refine run(s) (0 manual, 0 auto) — created 1, updated 0, kept 0, cited 0",
     );

@@ -1,9 +1,12 @@
 import { describe, it, expect } from "vitest";
 import type { HarnessItem, HarnessState } from "../src/types.js";
+import type { HarnessConfig } from "../src/config.js";
+import type { ClassifyFn } from "../src/classify.js";
 import {
   DEDUPE_THRESHOLD,
   DEFAULT_DEDUPE,
   EVIDENCE_MERGE_CAP,
+  buildSteeringPrompt,
   dedupeProposer,
   getProposer,
   listProposers,
@@ -13,6 +16,7 @@ import {
   tokenOverlap,
   tokenize,
   type SimilarityResult,
+  type SteeringPromptOptions,
 } from "../src/proposer.js";
 
 function item(
@@ -416,8 +420,9 @@ describe("dedupeProposer (wrapper)", () => {
   });
 
   it("does not dedupe near-duplicates bound to different owner models", async () => {
-    // Same kind, near-identical text, but different ownerModel → both kept.
-    // Per-model isolation means each model keeps its own copy.
+    // Same kind, near-identical text, but different ownerModel and no
+    // `shared` audience → different dedupe POOLS: each model keeps its own
+    // copy. (Shared items pool across owners — see the pool tests below.)
     const a = item({
       id: "h_a",
       kind: "prompt",
@@ -509,6 +514,73 @@ describe("steeringProposer", () => {
     expect(msg).toContain('scope "project"');
   });
 
+  // 0.26 (issue #51): ONE audience rule for creates, after the scope block.
+  it("carries exactly one audience rule for creates: shared for every model, else leave it out", async () => {
+    const r = await steeringProposer.propose({ evidence: "e", state: { items: [] }, lookback: 25 });
+    const lines = r.steeringMessage!.split("\n");
+    const audience = lines.filter((l) => l.startsWith("Audience:"));
+    expect(audience).toHaveLength(1);
+    expect(audience[0]).toContain('set "audience": "shared"');
+    expect(audience[0]).toContain("holds for every model");
+    expect(audience[0]).toContain("Leave it out");
+    // Placed right after the scope block, before the constraints.
+    const scopeEnd = lines.indexOf(
+      "A trajectory may justify either, both, or neither — never force a domain fact into a global note.",
+    );
+    expect(lines.indexOf(audience[0]!)).toBe(scopeEnd + 2);
+    expect(lines.filter((l) => l.includes('"audience"'))).toHaveLength(1);
+  });
+
+  // Review M2 (issue #51): with `crossModel.enabled: false` the tool boundary
+  // strips `audience`, so the prompt must not ask for it. The default keeps
+  // the line, so existing callers and the pinned prompt are unchanged.
+  it("drops the audience rule when crossModel is off (opts, or the config the steering proposer reads)", async () => {
+    const withRule = await steeringProposer.propose({
+      evidence: "e",
+      state: { items: [] },
+      lookback: 25,
+    });
+    const off = await steeringProposer.propose({
+      evidence: "e",
+      state: { items: [] },
+      lookback: 25,
+      config: { crossModel: { enabled: false, defaultAudience: "model" } },
+    });
+    expect(off.steeringMessage).not.toMatch(/^Audience:/m);
+    expect(off.steeringMessage).not.toContain('"audience"');
+    // Nothing else moved: taking the rule's own line out of the default
+    // prompt gives the disabled one, byte for byte (the blank line before
+    // the rule is the pre-0.26 separator between the scope block and the
+    // constraints, so it stays).
+    const audienceLine = withRule
+      .steeringMessage!.split("\n")
+      .find((l) => l.startsWith("Audience:"))!;
+    expect(withRule.steeringMessage!.replace(`\n${audienceLine}\n`, "\n")).toBe(
+      off.steeringMessage,
+    );
+    // An enabled block (explicitly, or absent) keeps the rule.
+    const configs: HarnessConfig[] = [
+      { crossModel: { enabled: true, defaultAudience: "model" } },
+      {},
+    ];
+    for (const config of configs) {
+      const on = await steeringProposer.propose({
+        evidence: "e",
+        state: { items: [] },
+        lookback: 25,
+        config,
+      });
+      expect(on.steeringMessage).toBe(withRule.steeringMessage);
+    }
+    // The builder takes the switch directly, for callers without a config
+    // (no hint here, so the bytes are fully determined by the switch).
+    const plain = (opts?: SteeringPromptOptions): string =>
+      buildSteeringPrompt("e", 25, undefined, undefined, opts);
+    expect(plain({ crossModel: false })).toBe(plain().replace(`\n${audienceLine}\n`, "\n"));
+    expect(plain({ crossModel: true })).toBe(plain());
+    expect(plain({})).toBe(plain());
+  });
+
   it("appends the lessons digest only when provided (harnessing-level recursion)", async () => {
     const withLessons = await steeringProposer.propose({
       evidence: "e",
@@ -531,6 +603,179 @@ describe("steeringProposer", () => {
       lessons: "",
     });
     expect(empty.steeringMessage).not.toContain("Lessons from past refines");
+  });
+});
+
+// Issue #51: items are compared within a dedupe POOL (DedupeOptions.crossModel).
+// By default the pool is audience.ts's duplicateKey — `shared` items form ONE
+// pool across owners (every model is injected all of them, so a duplicate
+// would repeat in every model's block), `model` items pool per owner.
+describe("dedupe pools (shared items, issue #51)", () => {
+  const mergeOn = { threshold: 0.6, merge: true };
+  const GLM = "zai/glm-5.3";
+  const FLASH = "zai/glm-5.3-flash";
+  const sharedA = (): HarnessItem =>
+    item({
+      id: "h_a",
+      kind: "prompt",
+      content: "always use the foo pattern",
+      importance: 0.9,
+      evidence: "t1",
+      ownerModel: GLM,
+      audience: "shared",
+    });
+  const sharedB = (): HarnessItem =>
+    item({
+      id: "h_b",
+      kind: "prompt",
+      content: "use the foo pattern always",
+      importance: 0.4,
+      evidence: "t2",
+      ownerModel: FLASH,
+      audience: "shared",
+    });
+
+  it("two near-identical shared items with different owners merge: update + delete pair", () => {
+    const deltas = planDedupe(state([sharedB(), sharedA()]), mergeOn);
+    expect(deltas).toHaveLength(2);
+    // The keeper keeps its content and its owner; only evidence is unioned.
+    expect(deltas[0]!.delta).toEqual({ op: "update", id: "h_a", evidence: "t1\nt2" });
+    expect(deltas[1]!.delta).toEqual({
+      op: "delete",
+      id: "h_b",
+      reason: expect.stringMatching(/merged into h_a \(overlap 1\.00\)/),
+    });
+    // Default options (crossModel absent) pool exactly like an explicit true.
+    expect(planDedupe(state([sharedB(), sharedA()]))).toEqual(
+      planDedupe(state([sharedB(), sharedA()]), { ...mergeOn, crossModel: true }),
+    );
+  });
+
+  it("a shared item and a model-bound one of the SAME owner do not pool", () => {
+    // A merge keeps the higher-importance item's audience, which would
+    // silently change what every OTHER model is injected. Both directions:
+    const boundLow = item({
+      id: "h_bound",
+      kind: "prompt",
+      content: "use the foo pattern always",
+      importance: 0.4,
+      ownerModel: GLM,
+    });
+    expect(planDedupe(state([boundLow, sharedA()]), mergeOn)).toHaveLength(0);
+    const boundHigh = item({
+      id: "h_boundhi",
+      kind: "prompt",
+      content: "always use the foo pattern",
+      importance: 0.95,
+      ownerModel: GLM,
+    });
+    const sharedLow = item({ ...sharedB(), ownerModel: GLM });
+    expect(planDedupe(state([sharedLow, boundHigh]), mergeOn)).toHaveLength(0);
+  });
+
+  it("crossModel: false pools strictly per owner — the shared pair stays two keepers", () => {
+    const off = { ...mergeOn, crossModel: false };
+    expect(planDedupe(state([sharedB(), sharedA()]), off)).toHaveLength(0);
+    // Same owner + switch off: still one pool, still a merge.
+    const sameOwner = { ...sharedB(), ownerModel: GLM };
+    expect(planDedupe(state([sameOwner, sharedA()]), off)).toHaveLength(2);
+  });
+
+  it("the shared pool still stops at the durable layer", () => {
+    const inProject = item({ ...sharedB(), scope: "project", project: "proj" });
+    expect(planDedupe(state([inProject, sharedA()]), mergeOn)).toHaveLength(0);
+  });
+
+  it("a shared duplicate joins its best-overlap keeper across owners", () => {
+    const k1 = item({
+      id: "h_k1",
+      kind: "skill",
+      content: "alpha beta gamma delta",
+      importance: 0.9,
+      evidence: "e1",
+      ownerModel: GLM,
+      audience: "shared",
+    });
+    const k2 = item({
+      id: "h_k2",
+      kind: "skill",
+      content: "alpha beta epsilon zeta",
+      importance: 0.8,
+      evidence: "e2",
+      ownerModel: FLASH,
+      audience: "shared",
+    });
+    const dup = item({
+      id: "h_d",
+      kind: "skill",
+      content: "alpha beta gamma delta zeta",
+      importance: 0.5,
+      evidence: "e3",
+      ownerModel: "cheapestinference/deepseek-v4.1-flash",
+      audience: "shared",
+    });
+    // overlap(dup, k1) = 4/5 = 0.80 beats overlap(dup, k2) = 3/6 = 0.50;
+    // overlap(k1, k2) = 2/6 stays below the threshold, so k2 remains a keeper.
+    const deltas = planDedupe(state([dup, k2, k1]), mergeOn);
+    expect(deltas).toHaveLength(2);
+    expect(deltas[0]!.delta).toMatchObject({ op: "update", id: "h_k1" });
+    expect(deltas[1]!.delta).toEqual({
+      op: "delete",
+      id: "h_d",
+      reason: expect.stringMatching(/merged into h_k1 \(overlap 0\.80\)/),
+    });
+  });
+
+  it("dedupeProposer reads the pool from config.crossModel.enabled (default on)", async () => {
+    const s = state([sharedB(), sharedA()]);
+    const dedupe = { threshold: 0.6, merge: true };
+    const run = (config?: HarnessConfig): ReturnType<typeof dedupeProposer.propose> =>
+      dedupeProposer.propose({ evidence: "", state: s, lookback: 10, config });
+    // No config block → the default pool (shared across owners) → a merge.
+    expect((await run()).deltas).toHaveLength(2);
+    expect((await run({ dedupe })).deltas).toHaveLength(2);
+    expect(
+      (await run({ dedupe, crossModel: { enabled: true, defaultAudience: "model" } })).deltas,
+    ).toHaveLength(2);
+    // Switch off → per-owner pools → nothing to propose.
+    expect(
+      (await run({ dedupe, crossModel: { enabled: false, defaultAudience: "model" } })).deltas,
+    ).toBeUndefined();
+  });
+
+  it("the classifier path keeps the pool: a cross-owner shared pair is asked about and merged when confirmed", async () => {
+    const asked: Array<Record<string, unknown>> = [];
+    const classify: ClassifyFn = async (req) => {
+      asked.push(req.state);
+      return { ok: true, answers: { p0: { value: true } }, model: "test/classifier" };
+    };
+    const base = {
+      evidence: "",
+      state: state([sharedB(), sharedA()]),
+      lookback: 10,
+      config: { dedupe: { threshold: 0.6, merge: true } },
+      classify,
+    };
+    const on = await dedupeProposer.propose(base);
+    expect(asked).toEqual([
+      {
+        pairs: [
+          {
+            index: 0,
+            keeper: "always use the foo pattern",
+            duplicate: "use the foo pattern always",
+          },
+        ],
+      },
+    ]);
+    expect(on.deltas).toHaveLength(2);
+    // Switch off → no candidate pair → the classifier is never called.
+    const off = await dedupeProposer.propose({
+      ...base,
+      config: { ...base.config, crossModel: { enabled: false, defaultAudience: "model" } },
+    });
+    expect(off).toEqual({});
+    expect(asked).toHaveLength(1);
   });
 });
 

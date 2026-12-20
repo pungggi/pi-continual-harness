@@ -30,6 +30,7 @@
 // content only). Overlaps are rounded to 4 decimals for stable JSON.
 
 import { createHash } from "node:crypto";
+import { duplicateKey } from "./audience.js";
 import { IMPORTANCE_FLOOR, REFINE_ENTRY, STATE_ENTRY } from "./store.js";
 import { DEDUPE_THRESHOLD, durableLayer, tokenOverlap } from "./proposer.js";
 import { DEFAULT_REF_BUMP } from "./config.js";
@@ -64,6 +65,9 @@ export interface DedupePairRecord {
   /** Present on "not_dup" records: the label is inferred from non-merge, not
    *  human-confirmed. */
   needs_review?: true;
+  /** `kinds`: the (one) kind both items share. `owners`: the items' owners in
+   *  store order — ONE entry while both share an owner, BOTH (distinct) when
+   *  a `shared` pool spans owners (issue #51). */
   meta: { kinds: ComponentKind[]; owners: string[] };
 }
 
@@ -79,6 +83,14 @@ export interface CorpusOptions {
    *  is config-aware: keep/drop (±0.1) are checked FIRST, so a configured
    *  bump of exactly 0.1 collides and keep/drop win — documented behavior. */
   citeBump?: number | undefined;
+  /** The `crossModel.enabled` config switch (issue #51; default true). The
+   *  not_dup candidates follow the planner's dedupe POOL, whatever it is:
+   *  ON, `shared` items are compared across owners (audience.ts duplicateKey,
+   *  the same rule the dedupe proposer applies); OFF, strictly per owner, like
+   *  the pre-0.26 planner. A pair the planner would never compare is no
+   *  calibration evidence: a cross-owner shared pair must not become a
+   *  negative with the feature off. */
+  crossModel?: boolean | undefined;
 }
 
 // ---- tuning knobs -----------------------------------------------------------
@@ -110,6 +122,13 @@ export function parseDedupeDelete(
 
 function round4(x: number): number {
   return Math.round(x * 1e4) / 1e4;
+}
+
+/** The owners behind a compared pair: one entry while both items share an
+ *  owner (the pre-0.26 record shape, byte-identical), both — distinct by
+ *  construction — when a `shared` pool spans owners. */
+function pairOwners(a: HarnessItem, b: HarnessItem): string[] {
+  return a.ownerModel === b.ownerModel ? [a.ownerModel] : [a.ownerModel, b.ownerModel];
 }
 
 function hash(content: string): string {
@@ -254,13 +273,15 @@ function lifecycle(item: HarnessItem, event: LifecycleEvent, importance: number)
  *
  *  `deltas` comes from the audit entry's `appliedDeltas` (0.11.0+). Legacy
  *  entries carry only a numeric count — pass [] there: dup reconstruction is
- *  impossible without delete reasons, but not_dup candidates still emit. */
+ *  impossible without delete reasons, but not_dup candidates still emit.
+ *  `crossModel` selects the not_dup pool (see CorpusOptions). */
 function collectDedupePairs(
   current: HarnessState,
   pre: HarnessState,
   deltas: unknown[],
   seen: Set<string>,
   out: DedupePairRecord[],
+  crossModel: boolean | undefined,
 ): void {
   const currentById = new Map(current.items.map((i) => [i.id, i]));
   const preById = new Map(pre.items.map((i) => [i.id, i]));
@@ -284,14 +305,21 @@ function collectDedupePairs(
 
   // not_dup candidates: everything the planner COULD have compared (same key
   // fields, active, not deleted this run) but did not merge, with an
-  // informative overlap. Always relative to the CURRENT state.
+  // informative overlap. Always relative to the CURRENT state. The pool rule
+  // is the planner's (duplicateKey): `shared` items are compared across
+  // owners, `model` items only per owner — so a shared pair with two owners
+  // becomes a candidate and its record carries both (calibrating the engine
+  // on cross-owner merges needs those). With `crossModel: false` the pool is
+  // the owner again, exactly as the planner then sees it.
+  const poolOf = (i: HarnessItem): string =>
+    crossModel === false ? i.ownerModel : duplicateKey(i);
   const candidates = current.items.filter((i) => i.active && !deletedIds.has(i.id));
   for (let i = 0; i < candidates.length; i++) {
     for (let j = i + 1; j < candidates.length; j++) {
       const a = candidates[i]!;
       const b = candidates[j]!;
       if (a.kind !== b.kind) continue;
-      if (a.ownerModel !== b.ownerModel) continue;
+      if (poolOf(a) !== poolOf(b)) continue;
       if (durableLayer(a) !== durableLayer(b)) continue;
       const sim = tokenOverlap(a.content, b.content);
       if (sim < NOT_DUP_FLOOR || sim >= DEDUPE_THRESHOLD) continue;
@@ -302,7 +330,7 @@ function collectDedupePairs(
         b.content,
         "not_dup",
         round4(sim),
-        { kinds: [a.kind], owners: [a.ownerModel] },
+        { kinds: [a.kind], owners: pairOwners(a, b) },
         true,
       );
     }
@@ -361,7 +389,14 @@ export function buildCorpus(entries: Iterable<unknown>, opts: CorpusOptions = {}
     onRefine: (step) => {
       if (step.proposer !== "dedupe") return;
       if (!step.current) return; // no state seen yet — nothing to compare
-      collectDedupePairs(step.current, step.pre ?? { items: [] }, step.appliedDeltas, seen, pairs);
+      collectDedupePairs(
+        step.current,
+        step.pre ?? { items: [] },
+        step.appliedDeltas,
+        seen,
+        pairs,
+        opts.crossModel,
+      );
     },
   });
   return { pairs, lifecycle };

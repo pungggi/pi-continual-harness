@@ -221,6 +221,7 @@ describe("buildCorpus — dedupe pairs", () => {
     expect(p).toMatchObject({ label: "not_dup", needs_review: true, similarity: 0.5 });
     expect(p.a).toBe(x.content);
     expect(p.b).toBe(y.content);
+    expect(p.meta).toEqual({ kinds: ["memory"], owners: [""] }); // same owner → one entry
     expect(NOT_DUP_FLOOR).toBeGreaterThan(0);
   });
 
@@ -240,5 +241,83 @@ describe("buildCorpus — dedupe pairs", () => {
       refineEntry([], "steering"), // steering runs are not dedupe evidence
     ]);
     expect(pairs).toHaveLength(0);
+  });
+});
+
+// Issue #51: not_dup candidates follow the planner's dedupe POOL
+// (audience.ts duplicateKey) instead of a strict owner equality — `shared`
+// items are compared across owners, and such a record carries both owners.
+describe("buildCorpus — dedupe pools (shared items, issue #51)", () => {
+  const GLM = "zai/glm-5.3";
+  const FLASH = "zai/glm-5.3-flash";
+  const a = (): HarnessItem =>
+    item({
+      id: "h_a",
+      kind: "memory",
+      content: "a b c d e f",
+      importance: 0.9,
+      ownerModel: GLM,
+      audience: "shared",
+    });
+  // overlap(a, b) = 4/8 = 0.5 → informative, below the merge threshold.
+  const b = (): HarnessItem =>
+    item({
+      id: "h_b",
+      kind: "memory",
+      content: "a b c d g h",
+      importance: 0.5,
+      ownerModel: FLASH,
+      audience: "shared",
+    });
+
+  it("a cross-owner shared pair with informative overlap becomes a not_dup candidate carrying both owners", () => {
+    const { pairs } = buildCorpus([
+      stateEntry([a(), b()]),
+      stateEntry([a(), b()]),
+      refineEntry([]),
+    ]);
+    expect(pairs).toHaveLength(1);
+    expect(pairs[0]).toMatchObject({
+      label: "not_dup",
+      needs_review: true,
+      similarity: 0.5,
+      a: "a b c d e f",
+      b: "a b c d g h",
+    });
+    expect(pairs[0]!.meta).toEqual({ kinds: ["memory"], owners: [GLM, FLASH] });
+  });
+
+  it("follows store order for the owners of a shared pair", () => {
+    const { pairs } = buildCorpus([stateEntry([b(), a()]), refineEntry([])]);
+    expect(pairs[0]!.meta.owners).toEqual([FLASH, GLM]);
+  });
+
+  it("a shared item and a model-bound one never form a pair, even for the same owner", () => {
+    const bound = item({
+      id: "h_bound",
+      kind: "memory",
+      content: "a b c d g h",
+      importance: 0.5,
+      ownerModel: GLM,
+    });
+    const { pairs } = buildCorpus([stateEntry([a(), bound]), refineEntry([])]);
+    expect(pairs).toHaveLength(0);
+  });
+
+  it("a merged cross-owner shared pair emits a dup record with both owners (shape unchanged)", () => {
+    const keeper = { ...a(), evidence: "e1\ne2" };
+    const dup = { ...b(), evidence: "e2" };
+    const { pairs } = buildCorpus([
+      stateEntry([a(), dup]),
+      stateEntry([keeper]),
+      refineEntry([{ op: "delete", id: "h_b", reason: "merged into h_a (overlap 0.50)" }]),
+    ]);
+    expect(pairs).toHaveLength(1);
+    expect(pairs[0]).toMatchObject({
+      label: "dup",
+      similarity: 0.5,
+      meta: { kinds: ["memory"], owners: [GLM, FLASH] },
+    });
+    expect(pairs[0]!.needs_review).toBeUndefined();
   });
 });

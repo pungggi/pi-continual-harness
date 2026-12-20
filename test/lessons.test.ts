@@ -91,6 +91,27 @@ describe("classifyRuns", () => {
     expect(isEffectiveRun(runs[0]!)).toBe(true);
   });
 
+  it("does not credit the one-time audience migration to the previous run (issue #51)", () => {
+    // A pre-0.26 branch whose last /refine was a no-op gets ONE migration
+    // entry at its next session start. That entry is bookkeeping (it stamps
+    // audience: "model", behavior unchanged), not evidence the run changed
+    // anything — crediting it would hand the history gate one false
+    // "effective" run and keep it open once.
+    const migration = {
+      type: "custom",
+      customType: "harness-state",
+      data: {
+        state: { items: [] },
+        version: 1,
+        mutation: { migration: "audience", ops: [] },
+      },
+    };
+    const runs = classifyRuns([refineEntry({ applied: 0 }), migration]);
+    expect(runs[0]!.followedByStateChange).toBe(false);
+    expect(isEffectiveRun(runs[0]!)).toBe(false);
+    expect(recentIneffectiveRuns([refineEntry({ applied: 0 }), migration], 1)).toBe(true);
+  });
+
   it("tolerates malformed entries instead of throwing", () => {
     const runs = classifyRuns([
       { type: "custom", customType: "harness-refinement" },
@@ -209,6 +230,53 @@ describe("buildLessonsDigest", () => {
     expect(buildLessonsDigest(s, [], { ownerKey: "" })).toBe("");
     // No ownerKey → caller opted out of the filter (e.g. /harness lessons).
     expect(buildLessonsDigest(s, [])).toContain("h_foreign");
+  });
+
+  // Issue #51: the digest names what the actor is INJECTED (src/audience.ts) —
+  // the `shared` items whoever owns them, plus its own model-bound ones.
+  it("names a shared item owned by another model for the actor; a model-bound foreign item stays hidden", () => {
+    const s = stateOf([
+      item({
+        id: "h_shared",
+        ownerModel: "other/model",
+        audience: "shared",
+        support: { citations: 3 },
+      }),
+      item({ id: "h_foreign", ownerModel: "other/model", support: { citations: 9 } }),
+      item({ id: "h_mine", ownerModel: "test/main", support: { keeps: 1 } }),
+    ]);
+    const digest = buildLessonsDigest(s, [], { ownerKey: "test/main" });
+    expect(digest).toContain("[h_shared] (cited 3×)");
+    expect(digest).toContain("[h_mine] (kept 1×)");
+    expect(digest).not.toContain("h_foreign");
+    // The unknown-model convention ("") is what that session is injected:
+    // exactly the shared item.
+    const unknown = buildLessonsDigest(s, [], { ownerKey: "" });
+    expect(unknown).toContain("[h_shared]");
+    expect(unknown).not.toContain("[h_mine]");
+    expect(unknown).not.toContain("h_foreign");
+  });
+
+  it("crossModel: false restores the owner-only digest; true is the default", () => {
+    const s = stateOf([
+      item({
+        id: "h_shared",
+        ownerModel: "other/model",
+        audience: "shared",
+        support: { citations: 3 },
+      }),
+      item({ id: "h_mine", ownerModel: "test/main", support: { keeps: 1 } }),
+    ]);
+    const off = buildLessonsDigest(s, [], { ownerKey: "test/main", crossModel: false });
+    expect(off).toContain("[h_mine]");
+    expect(off).not.toContain("h_shared");
+    expect(buildLessonsDigest(s, [], { ownerKey: "test/main", crossModel: true })).toBe(
+      buildLessonsDigest(s, [], { ownerKey: "test/main" }),
+    );
+    // Nothing is shared with the switch off → an unknown model has nothing left.
+    expect(buildLessonsDigest(s, [], { ownerKey: "", crossModel: false })).toBe("");
+    // The switch never widens the filter: no ownerKey still means every item.
+    expect(buildLessonsDigest(s, [], { crossModel: false })).toContain("h_shared");
   });
 
   it("never names never-cited-never-dropped items (no signal is not a negative signal)", () => {

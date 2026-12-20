@@ -331,6 +331,82 @@ mutations are turn-boundary or model-initiated) — no change needed.
 **Risk:** low-medium — the new autonomous path is opt-in, cadence-gated,
 rollback-able, and notify-visible; the warning never blocks a write.
 
+## Phase 15 — DONE (main; unreleased) — cross-model harness items (issue #51)
+
+Phase 6 bound every item to the exact model id that created it. That kept a
+model's quirks local, but it also kept its general lessons local: the same
+user re-learned a toolchain fact under every model, a new model id started
+blank, and the active model could not fix or delete another model's stale
+note. Every item now carries an **audience** next to its owner
+([PLAN-cross-model.md](PLAN-cross-model.md), locked 2026-12-20):
+
+- **Audience** (`shared` | `model`; absent reads as `model`, so old
+  snapshots and durable files behave as before). A `shared` item is injected
+  under every model, a `model` item only under its owner. `ownerModel` stays
+  the exact creator. The one visibility rule is the pure `src/audience.ts`
+  (`isVisibleTo`, `audienceOf`, `duplicateKey`, 100 % statement coverage),
+  and every surface calls it: injection, `harness_list`, the lessons digest,
+  the outcome loop, status.
+- **Open maintenance, audited.** Any model can update, deactivate or delete
+  any item. The batch's `harness-state` entry carries
+  `mutation: { actor, ops: [{ op, id, owner, audience }] }` (before, the
+  acting model was recorded nowhere), and the tool result names the owner of
+  a foreign item. `/tree` and the kill switch are the undo.
+- **Default audience `model`** (`crossModel.defaultAudience`). Nothing
+  crosses models until the writing model or the owner declares it `shared`,
+  and an agent-authored item keeps its `(unverified)` marker wherever it is
+  injected. Three mitigations keep general
+  lessons from staying local by accident: one audience rule in the `/refine`
+  prompt, the `share-backlog` status hint, and `/harness share`.
+- **Kill switch** `crossModel.enabled: false`: the pre-0.26 isolation, whole.
+  Own items only in injection and the default listings, the two-model
+  ownership error, `audience` stripped at the tool boundary, migration
+  skipped. Nothing is dropped silently: the `/refine` prompt omits its
+  audience rule, the `harness_mutate` result warns when it ignored an
+  `audience`, and `/harness adopt` offers `shared` source items (the adopter
+  is not injected them then).
+- **One-time migration** at session start: ONE audited entry stamps
+  `audience: "model"` on un-migrated items. No `updatedAt` or provenance
+  change, so decay and trust are untouched. Idempotent, soft-failing, and not
+  counted as a state change by the auto-refine history gate.
+- **Injection by audience.** Shared and own items compete in one importance
+  order under one budget; the policy and the determinism contract are
+  unchanged. Shared items also render under an unknown model key, which ends
+  the blank first request of a router session under
+  `virtualBinding: "physical"`.
+- **Dedupe pools by audience**: `shared` items pool across owners, `model`
+  items per owner, never the two together. The calibration corpus export
+  compares `not_dup` candidates in the same pools.
+- **Surfaces**: `harness_list` views (default: shared + own) with a `Tally:`
+  line and `structuredContent.tally`; `/harness status` with the audience
+  split, an `Owners:` tally and a `Visible to [key]` line; `/harness list`
+  with a `shared` chip and `--audience <shared|model>`; the new
+  `/harness share [--all]` (a steered classification, or `--all`: one direct
+  audited batch); the `audience:` durable sub-line (the file switches the
+  audience only through an explicit line); `audience` in the tool
+  schemas (`harness_mutate` ceiling 670 → 730 tokens).
+- Side fix: `npm test` no longer overwrites the developer's real
+  `~/.pi/agent/harness-state.md` (`test/setup.ts` points `HOME` and
+  `USERPROFILE` at a temp dir).
+- Public API: `AUDIENCE_VALUES`, `Audience`, `DEFAULT_AUDIENCE`, `audienceOf`,
+  `isVisibleTo`, `VisibilityOptions`, `duplicateKey`, `MutationAudit`,
+  `MutationOp`, `migrateAudience`, `DEFAULT_CROSS_MODEL`, `buildSharePrompt`,
+  `selectShareCandidates`, `tallyAudience`, `AudienceCount`, `AudienceTally`,
+  `SteeringPromptOptions`.
+- Review fixes (independent review before merge): a durable file switches the
+  audience only through an explicit `audience:` line, so an older file never
+  un-shares; a failing persist rolls `applyDeltas` back in memory too; an
+  update that changes only the audience keeps `updatedAt`; a direct-apply
+  proposer batch records its actor; `harness_list`'s `model` parameter says it
+  selects a view (124 tokens, ceiling 130).
+
+**Effort:** ~1400 lines of `src` across 19 files (new `src/audience.ts`) +
+~3700 lines of tests (four new test files) + docs and `harness.schema.json`.
+**Risk:** medium: a new persisted field, a new durable sub-line, and open
+cross-model maintenance. Mitigations: absent = `model` (old state behaves as
+before), a migration that changes no behavior, a one-key kill switch, actor
+and owner on every audited batch, and `/tree` rollback for every change.
+
 ## Future extensions (not on the phase plan)
 
 Two items were flagged during the phases as deferred decisions. Neither needs
@@ -373,6 +449,15 @@ A third, narrower future extension opened up by Phase 7:
   relevance scorer can be layered in without touching `inject.ts`; the tradeoff
   to resolve is whether to apply it always or only as a tiebreaker within the
   budget (so a high-importance note is never bumped out by a keyword match).
+
+A fourth, opened by Phase 15 (cross-model items):
+
+- **Model groups.** `crossModel.modelGroups: { "glm": ["zai/glm-5.3",
+  "zai/glm-5.3-flash", "zai/glm-5.4"] }` makes a `model` item inject for its
+  whole group instead of one exact id. No data migration is needed. Deferred
+  to a second PR on issue #51 because it also changes `/harness adopt` and
+  the dedupe key: a group would own its items jointly, so "per owner" has to
+  mean "per group" there too.
 
 ## Out of scope (compose instead)
 

@@ -1,7 +1,8 @@
 // /harness — durable I/O. The two-way round-trip seam with pi-reflect.
 //
 //   /harness status [path]               counts + durable layer presence/mtime
-//   /harness list [-f] [--kind] [--scope]  read items: compact rows, -f = full text
+//   /harness list [-f] [--kind] [--scope] [--audience]
+//                                         read items: compact rows, -f = full text
 //   /harness export [path]               layered export (or full snapshot to path)
 //   /harness import [--prune] [path]     layered import (or single file from path)
 //   /harness move <id> <global|project>  move an item between durable layers
@@ -9,6 +10,9 @@
 //   /harness adopt --from <provider/id> [--all]
 //                                         steer the agent to adopt another
 //                                         model's items (copy, not move)
+//   /harness share [--all]               steer the agent to mark model-agnostic
+//                                         items `shared` (--all shares every
+//                                         model-bound item in one batch)
 //   /harness setup [--preset <name>] [--yes]  guided config wizard (issue #22)
 //   /harness propose-issue [id]           steer the agent to draft a GitHub
 //                                         issue on ANOTHER package's repo
@@ -53,15 +57,17 @@ import {
 } from "./store.js";
 import {
   defaultScopeForPath,
+  DEFAULT_CROSS_MODEL,
   layerFilesFor,
   loadConfig,
   projectDurablePath,
   projectSlug,
 } from "./config.js";
-import { KEEP_DROP_BUMP, KIND_LABEL, KIND_ORDER } from "./types.js";
-import type { ComponentKind, Delta, HarnessItem } from "./types.js";
+import { AUDIENCE_VALUES, KEEP_DROP_BUMP, KIND_LABEL, KIND_ORDER } from "./types.js";
+import type { Audience, Delta, HarnessItem } from "./types.js";
 import { MAX_DELTAS } from "./schemas.js";
 import { branchEntries, resolveBindingKey } from "./vmodel.js";
+import { audienceOf } from "./audience.js";
 import { buildCorpus } from "./corpus.js";
 import { buildStatusReport, renderStatusReport } from "./status.js";
 import { getInjectionStats } from "./inject.js";
@@ -96,7 +102,7 @@ const SUBCOMMANDS: CompletionEntry[] = [
   },
   {
     name: "list",
-    description: "Read items — compact rows, -f for full text (--kind/--scope filter)",
+    description: "Read items: compact rows, -f for full text (--kind/--scope/--audience filter)",
   },
   { name: "prune", description: "Decay & prune inactive items (--decay <days>)" },
   { name: "keep", description: "Bump item importance (+0.1)" },
@@ -106,6 +112,11 @@ const SUBCOMMANDS: CompletionEntry[] = [
   {
     name: "adopt",
     description: "Steer the agent to adopt another model's items (--from <provider/id> [--all])",
+  },
+  {
+    name: "share",
+    description:
+      "Share model-agnostic items across models (--all shares every model-bound item now)",
   },
   { name: "push-mem", description: "Persist active items to pi-mem (--all, --kind, --model)" },
   {
@@ -137,6 +148,19 @@ const LIST_SCOPES: Array<{ value: ListScope; description: string }> = [
   { value: "all", description: "Every item, foreign-project included" },
 ];
 
+/** `--audience` values /harness list offers (issue #51). The enum itself is
+ *  types.ts's (the one list the tool schemas derive from); the parser and
+ *  the completion menu below both read THIS table, so they cannot drift. */
+const LIST_AUDIENCES: Array<{ value: Audience; description: string }> = [
+  { value: "shared", description: "Items injected under every model" },
+  { value: "model", description: "Items bound to their owner model" },
+];
+
+/** The values behind LIST_SCOPES / LIST_AUDIENCES, in menu order — what the
+ *  strict parser accepts and the "expects a|b|c" warnings name. */
+const LIST_SCOPE_VALUES: readonly ListScope[] = LIST_SCOPES.map((s) => s.value);
+const LIST_AUDIENCE_VALUES: readonly Audience[] = LIST_AUDIENCES.map((a) => a.value);
+
 /** Flags each subcommand accepts, in menu order. */
 const FLAGS: Record<string, CompletionEntry[]> = {
   import: [{ name: "--prune", description: "Drop live items missing from the durable file" }],
@@ -153,10 +177,17 @@ const FLAGS: Record<string, CompletionEntry[]> = {
     },
     { name: "--all", description: "Adopt everything; skip the generalizes-vs-stays filter" },
   ],
+  share: [
+    {
+      name: "--all",
+      description: "Share every active model-bound item now, no agent filter",
+    },
+  ],
   list: [
     { name: "-f", description: "Full item text + evidence instead of the compact preview rows" },
     { name: "--kind", description: `Limit to one kind (${KIND_ORDER.join("|")})` },
     { name: "--scope", description: "global | project | all (default: global + this project)" },
+    { name: "--audience", description: `Limit to one audience (${AUDIENCE_VALUES.join("|")})` },
   ],
   setup: [
     { name: "--preset", description: "Apply one preset: quiet | recommended | power" },
@@ -203,8 +234,8 @@ function completions(argumentPrefix: string) {
 }
 
 /** Flag-VALUE completion: the token right before the one being typed names a
- *  value flag (--kind/--model/--preset/--scope/--from). Returns the matching
- *  value menu, or null when the previous token is not a value flag. */
+ *  value flag (--kind/--model/--preset/--scope/--audience/--from). Returns the
+ *  matching value menu, or null when the previous token is not a value flag. */
 function completeFlagValue(
   sub: string,
   prev: string,
@@ -241,6 +272,9 @@ function completeFlagValue(
   }
   if (prev === "--scope" && sub === "list") {
     return filterValues(LIST_SCOPES, last, before);
+  }
+  if (prev === "--audience" && sub === "list") {
+    return filterValues(LIST_AUDIENCES, last, before);
   }
   // --from completes from the model keys actually present in the store (the
   // adoption source pool), with each owner's active-item count as the help
@@ -395,6 +429,9 @@ export async function runHarnessCommand(
     case "adopt":
       await handleAdopt(pi, ctx, rest);
       return;
+    case "share":
+      await handleShare(pi, ctx, rest);
+      return;
     case "push-mem":
       await handlePushMem(pi, ctx, rest);
       return;
@@ -463,6 +500,7 @@ const ARG_SPECS: Record<string, ArgSpec> = {
   drop: { maxPositionals: 1, positionalName: "item id" },
   move: { maxPositionals: 2, positionalName: "item id + scope" },
   adopt: { bool: ["--all"], value: ["--from"] },
+  share: { bool: ["--all"] },
   "push-mem": { bool: ["--all"], value: ["--kind", "--model"] },
   setup: { bool: ["--yes"], value: ["--preset"] },
   split: {},
@@ -559,50 +597,54 @@ function positionals(rest: string[], valueFlags: string[] = []): string[] {
   return rest.filter((t) => !t.startsWith("-") && !skip.has(t));
 }
 
-/** `/harness list [-f] [--kind <kind>] [--scope <global|project|all>]`
- *  (issue #31) — the read view: thin glue (flag parsing + one notify); every
- *  selection/rendering rule lives in the pure src/list.ts. Read-only: no
- *  store mutation, no durable writes. Invalid flag values AND unexpected
- *  arguments warn instead of silently falling back — a filter that quietly
- *  ignores its own argument would make the listing lie. */
+/** `/harness list [-f] [--kind <kind>] [--scope <global|project|all>]
+ *  [--audience <shared|model>]` (issue #31) — the read view: thin glue (flag
+ *  parsing + one notify); every selection/rendering rule lives in the pure
+ *  src/list.ts. Read-only: no store mutation, no durable writes. Invalid flag
+ *  values AND unexpected arguments warn instead of silently falling back — a
+ *  filter that quietly ignores its own argument would make the listing lie. */
 async function handleList(ctx: ExtensionCommandContext, rest: string[]): Promise<void> {
   const full = rest.includes("-f");
-  let kind: ComponentKind | undefined;
-  const kindIdx = rest.indexOf("--kind");
-  if (kindIdx >= 0) {
-    const k = kindIdx + 1 < rest.length ? rest[kindIdx + 1]! : undefined;
-    if (!k || k.startsWith("-") || !KIND_ORDER.includes(k as ComponentKind)) {
-      ctx.ui.notify(`/harness list: --kind expects one of ${KIND_ORDER.join("|")}.`, "warning");
-      return;
-    }
-    kind = k as ComponentKind;
-  }
-  let scope: ListScope | undefined;
-  const scopeIdx = rest.indexOf("--scope");
-  if (scopeIdx >= 0) {
-    const s = scopeIdx + 1 < rest.length ? rest[scopeIdx + 1]! : undefined;
-    if (s !== "global" && s !== "project" && s !== "all") {
-      ctx.ui.notify("/harness list: --scope expects global|project|all.", "warning");
-      return;
-    }
-    scope = s;
+  // Each value flag is read on its own, so a bad value names ITS flag.
+  const kindFlag = readEnumFlag(
+    rest,
+    "--kind",
+    KIND_ORDER,
+    `/harness list: --kind expects one of ${KIND_ORDER.join("|")}.`,
+  );
+  const scopeFlag = readEnumFlag(
+    rest,
+    "--scope",
+    LIST_SCOPE_VALUES,
+    `/harness list: --scope expects ${LIST_SCOPE_VALUES.join("|")}.`,
+  );
+  const audienceFlag = readEnumFlag(
+    rest,
+    "--audience",
+    LIST_AUDIENCE_VALUES,
+    `/harness list: --audience expects ${LIST_AUDIENCE_VALUES.join("|")}.`,
+  );
+  const reads = [kindFlag, scopeFlag, audienceFlag];
+  const invalid = reads.find((f): f is InvalidFlag => f.state === "invalid");
+  if (invalid) {
+    ctx.ui.notify(invalid.message, "warning");
+    return;
   }
   // Unexpected arguments (unknown flags like --full, stray positionals,
   // repeated flags) warn too — the same no-silent-fallback rule as invalid
-  // values. Anything but -f, --kind <value>, --scope <value> is refused.
+  // values. Anything but -f and the three value flags is refused; a value
+  // token is claimed only by the flag it was read for.
   const consumed = new Set<number>();
-  if (kindIdx >= 0) {
-    consumed.add(kindIdx);
-    consumed.add(kindIdx + 1);
-  }
-  if (scopeIdx >= 0) {
-    consumed.add(scopeIdx);
-    consumed.add(scopeIdx + 1);
+  for (const f of reads) {
+    if (f.state === "ok") {
+      consumed.add(f.index);
+      consumed.add(f.index + 1);
+    }
   }
   const unexpected = rest.filter((t, idx) => t !== "-f" && !consumed.has(idx));
   if (unexpected.length > 0) {
     ctx.ui.notify(
-      `/harness list: unexpected argument(s): ${unexpected.join(" ")} — expected -f, --kind <kind>, --scope <global|project|all>.`,
+      `/harness list: unexpected argument(s): ${unexpected.join(" ")} — expected -f, --kind <kind>, --scope <${LIST_SCOPE_VALUES.join("|")}>, --audience <${LIST_AUDIENCE_VALUES.join("|")}>.`,
       "warning",
     );
     return;
@@ -612,14 +654,45 @@ async function handleList(ctx: ExtensionCommandContext, rest: string[]): Promise
   const { provenance } = await loadConfig();
   ctx.ui.notify(
     renderListReport(getState().items, {
-      ...(kind ? { kind } : {}),
-      ...(scope ? { scope } : {}),
+      ...(kindFlag.state === "ok" ? { kind: kindFlag.value } : {}),
+      ...(scopeFlag.state === "ok" ? { scope: scopeFlag.value } : {}),
+      ...(audienceFlag.state === "ok" ? { audience: audienceFlag.value } : {}),
       ...(full ? { full } : {}),
       slug: projectSlug(ctx.cwd),
       markUnverified: provenance?.label !== false,
     }),
     "info",
   );
+}
+
+/** An invalid value flag of handleList's strict parser, with its warning. */
+interface InvalidFlag {
+  state: "invalid";
+  message: string;
+}
+
+/** One `--flag <value>` read for handleList's strict parser. `absent`: the
+ *  flag is not on the line. `ok`: the flag's index (so its two tokens can be
+ *  marked consumed) and the parsed value. `invalid`: present, but its value is
+ *  missing, looks like another flag, or is not one of `values` — the caller
+ *  shows `message` and stops (no silent fallback to the default view). */
+type EnumFlag<T extends string> =
+  | { state: "absent" }
+  | { state: "ok"; index: number; value: T }
+  | InvalidFlag;
+
+function readEnumFlag<T extends string>(
+  rest: string[],
+  flag: string,
+  values: readonly T[],
+  message: string,
+): EnumFlag<T> {
+  const index = rest.indexOf(flag);
+  if (index < 0) return { state: "absent" };
+  const raw = index + 1 < rest.length ? rest[index + 1] : undefined;
+  const value =
+    raw !== undefined && !raw.startsWith("-") ? values.find((v) => v === raw) : undefined;
+  return value === undefined ? { state: "invalid", message } : { state: "ok", index, value };
 }
 
 async function handleImport(
@@ -710,9 +783,13 @@ async function handleExportCorpus(ctx: ExtensionCommandContext, rest: string[]):
   try {
     // Config-aware citation classification: the outcome loop's bump is
     // configurable (default 0.03), so the classifier must not hardcode it.
-    const { outcomeImportance } = await loadConfig();
+    // The dedupe pool follows `crossModel.enabled` (issue #51) like the
+    // planner itself: with the feature off a shared pair owned by two models
+    // is no candidate, and must not become a calibration negative either.
+    const { outcomeImportance, crossModel } = await loadConfig();
     const corpus = buildCorpus(ctx.sessionManager.getBranch() as Iterable<unknown>, {
       citeBump: outcomeImportance?.bump,
+      crossModel: (crossModel ?? DEFAULT_CROSS_MODEL).enabled,
     });
     await mkdir(dir, { recursive: true });
     await writeFile(join(dir, "dedupe-pairs.jsonl"), toJsonl(corpus.pairs));
@@ -998,8 +1075,9 @@ async function handleAdopt(
   // key (virtualBinding-aware), not the raw selection. Under "physical" a
   // router selection adopts as the routed model, so both the self-adopt guard
   // and the already-owned filter below must see the same key as
-  // create-stamping (review #25).
-  const { virtualBinding } = await loadConfig();
+  // create-stamping (review #25). The cross-model switch rides along from
+  // the same read: it decides whether the shared-source skip below applies.
+  const { virtualBinding, crossModel } = await loadConfig();
   const active =
     resolveBindingKey(ctx.model, branchEntries(ctx), virtualBinding) ?? getActiveModelKey();
   if (from === active) {
@@ -1020,13 +1098,24 @@ async function handleAdopt(
     );
     return;
   }
+  // Shared source items are SKIPPED, never copied (issue #51): every model
+  // is injected them already, so a copy would only add a model-bound
+  // duplicate that no dedupe run can merge (a shared item and a model item
+  // never pool). Like the two filters below, this runs before the cap.
+  // ONLY while cross-model items are ON (review L2): with the switch off a
+  // shared item is NOT injected for the adopter (every item reads as
+  // model-bound), so the copy is the only way the adopter ever gets it.
+  // Skipping it then would close the one path to that knowledge.
+  const skipShared = (crossModel ?? DEFAULT_CROSS_MODEL).enabled;
+  const unshared = source.filter((i) => !(skipShared && audienceOf(i) === "shared"));
+  const alreadyShared = source.length - unshared.length;
   // Foreign-project items are SKIPPED, not re-stamped: adopting an item
   // scoped to project A from a session in project B would stamp the copy with
   // B's slug, silently moving A's project facts into B's durable layer. Adopt
   // them from a session in that project instead (review #25).
   const slug = projectSlug(ctx.cwd);
-  const adoptable = source.filter((i) => i.scope !== "project" || i.project === slug);
-  const foreign = source.length - adoptable.length;
+  const adoptable = unshared.filter((i) => i.scope !== "project" || i.project === slug);
+  const foreign = unshared.length - adoptable.length;
   // Content the adopter already owns (exact match, any active state) is
   // skipped BEFORE the cap — otherwise a >cap source re-selects the same
   // highest-ranked items forever and the prompt's "skip what you own" never
@@ -1042,6 +1131,8 @@ async function handleAdopt(
     const reasons: string[] = [];
     if (ownedSkipped > 0) reasons.push(`${ownedSkipped} already owned (identical content)`);
     if (foreign > 0) reasons.push(`${foreign} scoped to another project`);
+    if (alreadyShared > 0)
+      reasons.push(`${alreadyShared} already shared (injected under every model)`);
     ctx.ui.notify(
       `Nothing to adopt from ${from}: of ${source.length} active item(s), ${reasons.join(", ")}.`,
       "warning",
@@ -1054,6 +1145,7 @@ async function handleAdopt(
     bits.push(`capped to the ${items.length} highest-importance of ${pool.length}`);
   if (ownedSkipped > 0) bits.push(`${ownedSkipped} already owned`);
   if (foreign > 0) bits.push(`${foreign} foreign-project skipped`);
+  if (alreadyShared > 0) bits.push(`${alreadyShared} already shared skipped`);
   const suffix = bits.length > 0 ? ` (${bits.join("; ")})` : "";
   pi.sendUserMessage(buildAdoptPrompt(items, from, { all: rest.includes("--all") }), {
     deliverAs: "followUp",
@@ -1062,6 +1154,127 @@ async function handleAdopt(
     `Steering agent to ${rest.includes("--all") ? "adopt" : "review for adoption"} ${items.length} item(s) from ${from}${suffix}.`,
     "info",
   );
+}
+
+// ---- /harness share (issue #51) -----------------------------------------------
+
+/** Select the items `/harness share` classifies: every ACTIVE model-bound
+ *  item, whatever owner or durable scope. Shared items are done and inactive
+ *  ones inject nowhere, so neither is a candidate. Importance desc with ties
+ *  keeping store order (the stable policy of injection selection and
+ *  /harness adopt): the most valuable lessons lead. Pure. */
+export function selectShareCandidates(items: HarnessItem[]): HarnessItem[] {
+  return items
+    .filter((i) => i.active && audienceOf(i) === "model")
+    .map((i, idx) => [i, idx] as const)
+    .sort((a, b) => b[0].importance - a[0].importance || a[1] - b[1])
+    .map(([i]) => i);
+}
+
+/** Compose the /harness share steering message (issue #51): the agent
+ *  classifies each candidate `generalizes` vs `stays` and applies the
+ *  classification as harness_mutate update deltas that change ONLY the
+ *  audience — `--all` is the unfiltered direct-apply variant (handleShare).
+ *  The audience decides WHERE an item injects, never what it says, so content
+ *  is off limits (anti-collapse); and the copies /harness adopt left behind
+ *  are resolved here, not shared several times over. Pure: (items) → string. */
+export function buildSharePrompt(items: HarnessItem[]): string {
+  return [
+    `/harness share — classify ${items.length} model-bound item(s) for cross-model injection`,
+    "",
+    "A `model` item injects only under the model that owns it; a `shared` item injects under EVERY model. Decide for EACH item below whether its lesson is model-agnostic.",
+    "",
+    "For EACH item, choose ONE:",
+    "- `generalizes` — holds for every model (toolchain, workflow, owner preferences, project facts): mark it shared with an update delta that changes ONLY the audience, e.g.",
+    '{ "op": "update", "id": "h_xxx", "audience": "shared" }',
+    "- `stays` — specific to its owner model (its quirks, formatting habits, failure modes): no delta at all.",
+    "",
+    "Duplicates: when several owners hold the same lesson, keep ONE copy as the shared item (the higher importance, or better support on a tie) and delete the others with the reason `superseded by h_xxx (shared)` (h_xxx = the kept item's id). Sharing every copy would inject one lesson several times over.",
+    "",
+    "Never rewrite an item's content (anti-collapse): this classifies, it does not edit.",
+    "",
+    `Apply the classification through harness_mutate: at most ${MAX_DELTAS} deltas per call (the tool's per-call cap), in as many calls as needed. Give every item an explicit decision — skip nothing.`,
+    "",
+    "End with a summary: shared N, kept M, deleted K.",
+    "",
+    "Items:",
+    ...formatItemLines(items, "fixed"),
+  ].join("\n");
+}
+
+/** `/harness share [--all]` (issue #51) — the reviewable path from per-model
+ *  harnesses to shared knowledge. Without a flag it mutates nothing: it
+ *  steers the agent to classify every active model-bound item (prompt above),
+ *  and the harness_mutate calls it steers are audited and /tree-rollback-able
+ *  like split and adopt. `--all` skips the filter and shares every candidate
+ *  directly — as ONE batch, so ONE audited entry covers the whole switch
+ *  (and `/tree` undoes it in one step). Candidates span every owner and every
+ *  durable scope: a shared lesson is shared wherever it lives. */
+async function handleShare(
+  pi: ExtensionAPI,
+  ctx: ExtensionCommandContext,
+  rest: string[],
+): Promise<void> {
+  const config = await loadConfig();
+  // With cross-model items OFF a `shared` audience changes nothing (every
+  // item reads as model-bound) and harness_mutate strips the field, so
+  // neither mode could keep its promise — say so instead of reporting a
+  // share that injects nowhere (the pre-0.26 isolation has no share).
+  if (!(config.crossModel ?? DEFAULT_CROSS_MODEL).enabled) {
+    ctx.ui.notify(
+      "/harness share: cross-model items are disabled (crossModel.enabled: false in harness.json) — nothing is shared until it is enabled.",
+      "warning",
+    );
+    return;
+  }
+  const items = getState().items;
+  if (items.length === 0) {
+    ctx.ui.notify(
+      "No harness items yet. Run /refine after a working session (or /harness import) — a lesson can only be marked shared once it is stored.",
+      "warning",
+    );
+    return;
+  }
+  const candidates = selectShareCandidates(items);
+  if (candidates.length === 0) {
+    // Two different situations reach an empty candidate set (the
+    // emptyListMessage lesson: never collapse them): everything active is
+    // already shared, or nothing is active at all.
+    const active = items.filter((i) => i.active).length;
+    ctx.ui.notify(
+      active === 0
+        ? `No active items to share (${items.length} inactive) — reactivate one (harness_mutate update with active:true) or run /refine.`
+        : `Nothing to share: ${active} active item(s) are already shared.`,
+      "warning",
+    );
+    return;
+  }
+  if (rest.includes("--all")) {
+    try {
+      // No actor and no authoredBy: this is OWNER maintenance, like /harness
+      // move — trust is untouched, and the store records the ops on the entry.
+      applyDeltas(
+        candidates.map((i): Delta => ({ op: "update", id: i.id, audience: "shared" })),
+        makePersist(pi),
+      );
+    } catch (err) {
+      // A bad delta, OR a snapshot the session cannot record, rolls the whole
+      // batch back before applyDeltas rethrows — memory and version included,
+      // not only the tree entry — so the share lands whole or not at all (the
+      // contract /harness move relies on too).
+      ctx.ui.notify(`/harness share failed: ${(err as Error).message}`, "error");
+      return;
+    }
+    ctx.ui.notify(
+      `Shared ${candidates.length} item(s) in one audited batch: every model now injects them. Run /harness export to update the layer files.`,
+      "info",
+    );
+    return;
+  }
+  // deliverAs "followUp": queue behind any in-flight run (pi ≥ 1.2 busy
+  // window starts at run start; a bare send would throw) — like split/adopt.
+  pi.sendUserMessage(buildSharePrompt(candidates), { deliverAs: "followUp" });
+  ctx.ui.notify(`Steering agent to classify ${candidates.length} item(s) shared vs model.`, "info");
 }
 
 /** Char cap for a push-mem memory title (pi-mem titles stay one line). */

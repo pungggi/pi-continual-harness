@@ -5,7 +5,8 @@
 //
 //   "virtual"  (default, pre-0.12 behavior): key = the selected model's provider/id,
 //              virtual or physical. One harness per selection; switching to a router
-//              starts a blank harness even if it always routes to the same model.
+//              starts with only the shared items, even if it always routes to
+//              the same model (before 0.26.0 it started blank).
 //   "physical" (opt-in): when the selected model is virtual, key = the physical model
 //              of the latest successful response on the branch (pi's own
 //              findLatestResponse semantics: failed/aborted responses are skipped).

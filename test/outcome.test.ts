@@ -15,6 +15,7 @@ import { gatherEvidence, messageText } from "../src/refine.js";
 import { getState, reconstruct, STATE_ENTRY } from "../src/store.js";
 import { loadConfig, resetConfigCache } from "../src/config.js";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { Audience, HarnessItem } from "../src/types.js";
 
 type Handler = (event?: unknown, ctx?: unknown) => unknown | Promise<unknown>;
 
@@ -40,6 +41,34 @@ function makeMini(branch: unknown[]) {
     model: { provider: "test", id: "main" },
   });
   return { pi: pi as unknown as ExtensionAPI, handlers, entries, notifications, ctx };
+}
+
+/** Seed the store from one snapshot; each item is a `memory` fact "fact". */
+function seedItems(
+  items: Array<Pick<HarnessItem, "id" | "ownerModel" | "active"> & { audience?: Audience }>,
+): void {
+  reconstruct([
+    {
+      type: "custom",
+      customType: STATE_ENTRY,
+      data: {
+        state: {
+          items: items.map((i) => ({
+            id: i.id,
+            kind: "memory",
+            content: "fact",
+            evidence: "e",
+            importance: 0.5,
+            active: i.active,
+            ownerModel: i.ownerModel,
+            ...(i.audience ? { audience: i.audience } : {}),
+            createdAt: 1,
+            updatedAt: 1,
+          })),
+        },
+      },
+    },
+  ]);
 }
 
 function seedItem(id: string, importance: number): void {
@@ -113,10 +142,15 @@ describe("registerOutcome handler", () => {
     dir = undefined;
   });
 
-  async function setConfig(enabled: boolean, bump = 0.05): Promise<void> {
+  /** Prime the config cache with `extra` merged over the outcomeImportance block. */
+  async function setConfig(
+    enabled: boolean,
+    bump = 0.05,
+    extra: Record<string, unknown> = {},
+  ): Promise<void> {
     dir = mkdtempSync(join(tmpdir(), "pi-ch-outcome-"));
     const cfgFile = join(dir, "harness.json");
-    writeFileSync(cfgFile, JSON.stringify({ outcomeImportance: { enabled, bump } }));
+    writeFileSync(cfgFile, JSON.stringify({ outcomeImportance: { enabled, bump }, ...extra }));
     await loadConfig(cfgFile); // populate the in-process cache (deterministic)
   }
 
@@ -305,6 +339,64 @@ describe("registerOutcome handler", () => {
     const byId = new Map(getState().items.map((i) => [i.id, i.importance]));
     expect(byId.get("h_mine")).toBeCloseTo(0.55); // active model → bumped
     expect(byId.get("h_other")).toBeCloseTo(0.5); // different model → untouched
+  });
+
+  // Issue #51: the citable set is what the active model is INJECTED — its own
+  // items plus the `shared` ones, whoever owns them (src/audience.ts).
+  it("bumps a cited shared item owned by another model; ignores a foreign model-bound item", async () => {
+    await setConfig(true, 0.05);
+    seedItems([
+      { id: "h_shared", ownerModel: "other/model", active: true, audience: "shared" },
+      { id: "h_foreign", ownerModel: "other/model", active: true },
+      { id: "h_shared_off", ownerModel: "other/model", active: false, audience: "shared" },
+    ]);
+    const branch = [asst("seed")];
+    const { pi, handlers, ctx, notifications } = makeMini(branch);
+    registerOutcome(pi);
+    await handlers.get("turn_end")!({ turnIndex: 0 }, ctx());
+    branch.push(asst("citing [h_shared], [h_foreign] and [h_shared_off]"));
+    await handlers.get("turn_end")!({ turnIndex: 1 }, ctx());
+    const byId = new Map(getState().items.map((i) => [i.id, i.importance]));
+    expect(byId.get("h_shared")).toBeCloseTo(0.55); // injected under this model → citable
+    expect(byId.get("h_foreign")).toBeCloseTo(0.5); // never in this model's prompt
+    expect(byId.get("h_shared_off")).toBeCloseTo(0.5); // inactive → not injected → not citable
+    expect(notifications.some((n) => /1 referenced item/.test(n.msg))).toBe(true);
+  });
+
+  it("with crossModel.enabled: false a shared item is citable by its owner only", async () => {
+    await setConfig(true, 0.05, { crossModel: { enabled: false } });
+    seedItems([
+      { id: "h_theirs", ownerModel: "other/model", active: true, audience: "shared" },
+      { id: "h_mine_shared", ownerModel: "test/main", active: true, audience: "shared" },
+    ]);
+    const branch = [asst("seed")];
+    const { pi, handlers, ctx, notifications } = makeMini(branch);
+    registerOutcome(pi);
+    await handlers.get("turn_end")!({ turnIndex: 0 }, ctx());
+    branch.push(asst("citing [h_theirs] and [h_mine_shared]"));
+    await handlers.get("turn_end")!({ turnIndex: 1 }, ctx());
+    const byId = new Map(getState().items.map((i) => [i.id, i.importance]));
+    expect(byId.get("h_theirs")).toBeCloseTo(0.5); // model-bound again: another model's
+    expect(byId.get("h_mine_shared")).toBeCloseTo(0.55); // own → citable
+    expect(notifications).toHaveLength(1);
+  });
+
+  it("with no model known, only the shared items are citable (they are the only ones injected)", async () => {
+    await setConfig(true, 0.05);
+    seedItems([
+      { id: "h_shared", ownerModel: "other/model", active: true, audience: "shared" },
+      { id: "h_mine", ownerModel: "test/main", active: true },
+    ]);
+    const branch = [asst("seed")];
+    const { pi, handlers, ctx, notifications } = makeMini(branch);
+    registerOutcome(pi);
+    await handlers.get("turn_end")!({ turnIndex: 0 }, ctx());
+    branch.push(asst("citing [h_shared] and [h_mine]"));
+    await handlers.get("turn_end")!({ turnIndex: 1 }, { ...ctx(), model: undefined });
+    const byId = new Map(getState().items.map((i) => [i.id, i.importance]));
+    expect(byId.get("h_shared")).toBeCloseTo(0.55);
+    expect(byId.get("h_mine")).toBeCloseTo(0.5);
+    expect(notifications).toHaveLength(1);
   });
 
   // 0.15.1 regression: pi messages can carry content as a PLAIN STRING, not
