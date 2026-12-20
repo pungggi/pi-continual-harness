@@ -1038,8 +1038,10 @@ export function parseDurable(text: string): ParsedItem[] {
     const aud = line.match(RE_AUDIENCE);
     if (aud) {
       // Case-insensitive like the other sub-lines; anything but the two
-      // known values is ignored (reads as "model"), so a hand-edited typo
-      // never widens an item's audience and never crashes an import.
+      // known values is IGNORED, i.e. counts as no line at all: the item
+      // keeps its live audience (see applyImportUpdate). A hand-edited typo
+      // can therefore never widen an item's audience, and never crashes an
+      // import.
       const value = aud[1]!.trim().toLowerCase();
       if (pending && (value === "shared" || value === "model")) pending.audience = value;
       continue;

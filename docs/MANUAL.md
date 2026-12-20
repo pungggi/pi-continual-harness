@@ -1130,7 +1130,7 @@ budget, pinned in [`test/schemas.test.ts`](../test/schemas.test.ts):
 - **`harness_mutate`**: ceiling 730 estimated tokens (712 measured). The
   `audience` field (0.26.0) added 75 tokens, so the ceiling rose from 670 on
   purpose (739 with Pi's codemode line, was 665).
-- **`harness_list`**: ceiling 130 estimated tokens (123 measured; 146 with
+- **`harness_list`**: ceiling 130 estimated tokens (124 measured; 146 with
   the codemode line).
 
 The estimate is Pi's own (characters / 3.5). This keeps the package's share
@@ -1243,6 +1243,9 @@ only through an explicit line. `audience: shared` and `audience: model`
 switch it; a file without the line leaves every item's live audience alone.
 So importing an older file, or one a tool rewrote without the sub-line, never
 un-shares anything. To un-share from the file, write `audience: model`.
+The export never writes that line (model is the default), so an un-share does
+not travel through the file on its own: a machine that still holds the item
+shared keeps it until the line is written by hand.
 Export after `/harness share` anyway: that is how other machines and offline
 tools see the change. With `"autoImport": true` the loop runs
 itself: layers in on `session_start`, layers out on `turn_end` whenever the

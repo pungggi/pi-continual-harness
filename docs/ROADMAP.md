@@ -391,13 +391,14 @@ note. Every item now carries an **audience** next to its owner
 - Public API: `AUDIENCE_VALUES`, `Audience`, `DEFAULT_AUDIENCE`, `audienceOf`,
   `isVisibleTo`, `VisibilityOptions`, `duplicateKey`, `MutationAudit`,
   `MutationOp`, `migrateAudience`, `DEFAULT_CROSS_MODEL`, `buildSharePrompt`,
-  `selectShareCandidates`, `tallyAudience`, `AudienceCount`, `AudienceTally`.
+  `selectShareCandidates`, `tallyAudience`, `AudienceCount`, `AudienceTally`,
+  `SteeringPromptOptions`.
 - Review fixes (independent review before merge): a durable file switches the
   audience only through an explicit `audience:` line, so an older file never
   un-shares; a failing persist rolls `applyDeltas` back in memory too; an
   update that changes only the audience keeps `updatedAt`; a direct-apply
   proposer batch records its actor; `harness_list`'s `model` parameter says it
-  selects a view (123 tokens, ceiling 130).
+  selects a view (124 tokens, ceiling 130).
 
 **Effort:** ~1400 lines of `src` across 19 files (new `src/audience.ts`) +
 ~3700 lines of tests (four new test files) + docs and `harness.schema.json`.

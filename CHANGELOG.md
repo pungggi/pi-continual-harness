@@ -85,12 +85,16 @@ the git tags (`git tag -l`) and the [GitHub release history](https://github.com/
 
   A new item imported without the line is model-bound, with the field
   stamped explicitly so it never re-triggers the migration. Export after
-  `/harness share` so other machines and offline tools see the change.
+  `/harness share` so other machines and offline tools see the change. An
+  un-share does not travel the other way: the export writes no
+  `audience: model` line, so a machine that still holds the item shared keeps
+  it until the line is written by hand.
 - New exports: `AUDIENCE_VALUES`, `type Audience`, `DEFAULT_AUDIENCE`,
   `audienceOf`, `isVisibleTo`, `type VisibilityOptions`, `duplicateKey`,
   `type MutationAudit`, `type MutationOp`, `migrateAudience`,
   `DEFAULT_CROSS_MODEL`, `buildSharePrompt`, `selectShareCandidates`,
-  `tallyAudience`, `type AudienceCount`, `type AudienceTally`.
+  `tallyAudience`, `type AudienceCount`, `type AudienceTally`,
+  `type SteeringPromptOptions`.
 
 ### Changed
 
@@ -119,7 +123,7 @@ the git tags (`git tag -l`) and the [GitHub release history](https://github.com/
 - **`harness_mutate` declaration cost**: `audience` on create and update
   raises the pinned ceiling from 670 to 730 tokens (712 measured, +75; 739
   with Pi's codemode line, was 665). `harness_list` rewords its `model`
-  parameter (it selects a model's view): 123 tokens (was 120; ceiling 130;
+  parameter (it selects a model's view): 124 tokens (was 120; ceiling 130;
   146 with the codemode line).
 
 ### Fixed

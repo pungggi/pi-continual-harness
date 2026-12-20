@@ -440,8 +440,8 @@ describe("prompt cost of the model-facing tools", () => {
   // 670 to 730 (owner decision, docs/PLAN-cross-model.md §7). harness_list
   // gained an optional output field (free: an outputSchema is not declared per
   // request) and its `model` parameter was reworded to say it selects a VIEW
-  // (128 measured, +8: review L9 of issue #51). The ceilings leave
-  // roughly 2 % headroom; wording that costs more must raise a number here
+  // (124 measured, +4: review L9 of issue #51). The ceilings leave
+  // roughly 2-5 % headroom; wording that costs more must raise a number here
   // on purpose — or cut elsewhere first.
   const CEILING = { harness_mutate: 730, harness_list: 130 } as const;
 

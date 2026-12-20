@@ -149,7 +149,7 @@ Both declarations have a **prompt-cost budget**: Pi sends the name,
 description and parameter schema of every active tool on every request, so
 the text is paid on each turn. `harness_mutate` is capped at 730 estimated
 tokens and `harness_list` at 130 (pinned in `test/schemas.test.ts`; measured
-712 and 123). `npm run build && node scripts/measure-tool-schema.mjs` prints
+712 and 124). `npm run build && node scripts/measure-tool-schema.mjs` prints
 the current numbers, including Pi's codemode line (739 and 146).
 
 Active items are injected into the system prompt each turn as a structured
@@ -491,7 +491,10 @@ How the binding is set and respected:
   item without the line keeps its live audience. So an older durable file or
   a pi-reflect rewrite never un-shares anything. A new item imported without
   the line is model-bound. Export after `/harness share` so other machines
-  and offline tools see the change.
+  and offline tools see the change. One limit: the export writes no
+  `audience: model` line, so an un-share does not travel through the file. A
+  machine that still holds the item shared keeps it; write the line by hand
+  there to force it.
 - **Carrying owned items across models: `/harness adopt`.** Orphan adoption
   only covers *unowned* items. `/harness adopt --from <provider/id>` is the
   reviewable path for owned ones: it steers the agent to classify the source
