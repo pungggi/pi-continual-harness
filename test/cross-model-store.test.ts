@@ -768,6 +768,75 @@ describe("harness_mutate boundary — maintaining another model's item", () => {
     expect(getState().items[0]!.audience).toBe("model");
   });
 
+  // Review M2 (issue #51): the kill switch used to drop `audience` without a
+  // word. Nothing is rejected, but the result says what was ignored.
+  it("with the feature disabled an audience the model DID send is reported in a non-blocking warning; nothing is shared", async () => {
+    const WARNING =
+      "crossModel is disabled (crossModel.enabled: false in harness.json): audience was ignored on 2 delta(s); nothing was shared.";
+    await cfg.use({ crossModel: { enabled: false } });
+    const mine = seed(GLM_54);
+    const stale = seed(GLM_54);
+    setActiveModelKey(GLM_54);
+    const fake = registeredPi();
+    const res = await runMutate(fake.tools, [
+      { op: "create", kind: "memory", content: "x", evidence: "e", audience: "shared" },
+      { op: "update", id: mine.id, audience: "shared" },
+      // A delete carries no audience: it is not counted.
+      { op: "delete", id: stale.id, reason: "stale" },
+    ]);
+    expect(res.content[0]!.text).toBe(
+      `Applied 3 delta(s): 1 created, 1 updated, 1 deleted.\nWarning (1):\n- ${WARNING}`,
+    );
+    expect(res.details.warnings).toEqual([WARNING]);
+    expect(res.structuredContent).toEqual({ applied: 3, created: 1, updated: 1, deleted: 1 });
+    // Nothing was rejected, and nothing is shared: the two live items are
+    // model-bound and invisible to every other model.
+    expect(getState().items.map((i) => [i.id, i.audience])).toEqual([
+      [mine.id, "model"],
+      [getState().items[1]!.id, "model"],
+    ]);
+    expect(getState().items.every((i) => !isVisibleTo(i, GLM_53))).toBe(true);
+    expect(fake.entries).toHaveLength(1);
+  });
+
+  it("the warning appears only when the feature is disabled AND an audience was sent", async () => {
+    const mine = seed(GLM_54);
+    setActiveModelKey(GLM_54);
+    const fake = registeredPi();
+    // Enabled + audience sent: honored, nothing to warn about.
+    const on = await runMutate(fake.tools, [{ op: "update", id: mine.id, audience: "shared" }]);
+    expect(on.content[0]!.text).not.toContain("Warning");
+    expect(on.details.warnings).toEqual([]);
+    expect(getState().items[0]!.audience).toBe("shared");
+    // Disabled + no audience sent: nothing was ignored, nothing to report.
+    await cfg.use({ crossModel: { enabled: false } });
+    const off = await runMutate(fake.tools, [{ op: "update", id: mine.id, content: "edited" }]);
+    expect(off.content[0]!.text).toBe("Applied 1 delta(s): 0 created, 1 updated, 0 deleted.");
+    expect(off.details.warnings).toEqual([]);
+  });
+
+  it("rides along with the evidence-grounding warning under one `Warning (N):` block, the batch-level one first", async () => {
+    await cfg.use({ crossModel: { enabled: false } });
+    const fake = registeredPi();
+    const res = await runMutate(fake.tools, [
+      {
+        op: "create",
+        kind: "memory",
+        content: "x",
+        evidence: "worked perfectly",
+        audience: "shared",
+      },
+    ]);
+    expect(res.content[0]!.text).toBe(
+      "Applied 1 delta(s): 1 created, 0 updated, 0 deleted.\nWarning (2):\n" +
+        "- crossModel is disabled (crossModel.enabled: false in harness.json): audience was ignored on 1 delta(s); nothing was shared.\n" +
+        "- delta 1: evidence reads as self-reported success with no trajectory artifact " +
+        "(no quote, path, command, or code span) — ground it in what actually " +
+        "happened: a verbatim line, a command, an error, or a file",
+    );
+    expect(res.details.warnings).toHaveLength(2);
+  });
+
   it("switches a foreign item's audience through update, and keeps naming its owner", async () => {
     const a = seed(GLM_53);
     setActiveModelKey(GLM_54);

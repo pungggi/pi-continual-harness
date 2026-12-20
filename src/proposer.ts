@@ -30,7 +30,7 @@
 // named proposer, then select it via /refine --proposer <name> or config.
 
 import type { Delta, HarnessItem, HarnessState } from "./types.js";
-import type { HarnessConfig } from "./config.js";
+import { DEFAULT_CROSS_MODEL, type HarnessConfig } from "./config.js";
 import type { ClassifyFn } from "./classify.js";
 import { duplicateKey } from "./audience.js";
 import { refineIssueHint } from "./issues.js";
@@ -130,23 +130,36 @@ export interface DeltaProposer {
 
 // ---- default: steering (delegates reasoning to the agent) ------------------
 
+/** Options of buildSteeringPrompt (issue #51). */
+export interface SteeringPromptOptions {
+  /** The `crossModel.enabled` config switch (default true). `false` omits the
+   *  audience rule: with the feature off `harness_mutate` strips `audience` at
+   *  the boundary, so the line would ask the agent for a field that is then
+   *  silently ignored (review M2). Absent keeps the line. */
+  crossModel?: boolean;
+}
+
 /** Scoped-proposal guidance (Harness², arXiv 2610.14224 §2.2: its editors
  *  propose one INVARIANT candidate — agentic deficiencies that recur across
  *  domains — and one DOMAIN-SPECIFIC candidate per task; the ablation shows
  *  scoping is load-bearing). Our translation: every create must declare which
  *  kind it is, and the durable layer follows from it — invariant → global,
  *  domain → project. Exported for tests. Since 0.26 (issue #51) it also
- *  carries ONE audience rule for creates (`audience` below).
+ *  carries ONE audience rule for creates (`audience` below), unless
+ *  `opts.crossModel` is `false`.
  *
  *  @param lessons - the evidence-gated lessons digest (""/undefined = none).
  *  @param issueHint - the cross-package section (refineIssueHint, issues.ts);
  *  ""/undefined appends nothing: the prompt is then the pre-0.25.0 text plus
- *  exactly that audience line. */
+ *  exactly that audience line.
+ *  @param opts - `crossModel: false` drops the audience line; the default (no
+ *  opts) keeps it, so the prompt is unchanged for existing callers. */
 export function buildSteeringPrompt(
   evidence: string,
   lookback: number,
   lessons?: string,
   issueHint?: string,
+  opts?: SteeringPromptOptions,
 ): string {
   const scoped = [
     "Classify every proposal by scope before creating it:",
@@ -157,9 +170,13 @@ export function buildSteeringPrompt(
   // Audience (issue #51): creates default to "model", so a lesson that holds
   // for every model stays local unless the improver says so. One line is the
   // whole rule — this prompt rides on every /refine, so it must not grow
-  // beyond that.
+  // beyond that. With `crossModel.enabled: false` the rule is omitted, not
+  // reworded: the tool boundary drops the field then, so a prompt that still
+  // asks for it would teach the agent a call that does nothing.
   const audience =
-    'Audience: set "audience": "shared" on a create that holds for every model (toolchain, workflow, owner preferences). Leave it out for a note about this model\'s own quirks.';
+    opts?.crossModel === false
+      ? undefined
+      : 'Audience: set "audience": "shared" on a create that holds for every model (toolchain, workflow, owner preferences). Leave it out for a note about this model\'s own quirks.';
   return [
     `/refine (online self-improvement, last ${lookback} turns as evidence)`,
     "",
@@ -172,7 +189,7 @@ export function buildSteeringPrompt(
     "",
     scoped,
     "",
-    audience,
+    ...(audience ? [audience] : []),
     "Constraints: never rewrite the whole store; ground every change in evidence; if nothing durable is worth recording, say so and do nothing.",
     'Evidence must point at the trajectory itself — a command, a path, a verbatim line, an error — never self-reported success ("worked perfectly" with nothing quoted is not evidence).',
     ...(lessons ? ["", lessons] : []),
@@ -186,12 +203,22 @@ export function buildSteeringPrompt(
 /** Default proposer: delegates reasoning to the agent via a steering message.
  *  The cross-package section rides along when `issueProposer.refineHint` is
  *  on (the default) and the config was passed in — a direct call without a
- *  config appends it too, since "on unless explicitly off" is the default. */
+ *  config appends it too, since "on unless explicitly off" is the default.
+ *  The audience rule follows `crossModel.enabled` the same way: the passed
+ *  config decides, and no config means the shipped default (on). */
 export const steeringProposer: DeltaProposer = {
   name: "steering",
   async propose({ evidence, lookback, lessons, config }): Promise<ProposeResult> {
     return {
-      steeringMessage: buildSteeringPrompt(evidence, lookback, lessons, refineIssueHint(config)),
+      steeringMessage: buildSteeringPrompt(
+        evidence,
+        lookback,
+        lessons,
+        refineIssueHint(config),
+        // The block is optional on the type (direct/legacy callers build a
+        // HarnessConfig by hand), so an absent one reads as the default.
+        { crossModel: config?.crossModel?.enabled ?? DEFAULT_CROSS_MODEL.enabled },
+      ),
     };
   },
 };

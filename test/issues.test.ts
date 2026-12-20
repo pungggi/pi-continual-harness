@@ -449,6 +449,33 @@ describe("refine integration — the hint in the steering prompt", () => {
     expect(lines.indexOf(AUDIENCE_RULE)).toBe(constraints - 1);
   });
 
+  // Review M2 (issue #51): with `crossModel.enabled: false` the tool boundary
+  // strips `audience`, so the prompt drops the rule — and ONLY the rule: the
+  // rest stays byte-identical, hint off or on.
+  it("with crossModel.enabled false the audience line is gone and nothing else changes", async () => {
+    const noHint = { issueProposer: { repos: {}, refineHint: false } };
+    const off = buildSteeringPrompt(evidence, 25, lessons, refineIssueHint(noHint), {
+      crossModel: false,
+    });
+    expect(off).toBe(BASE_PROMPT.replace(`\n${AUDIENCE_RULE}\n`, "\n"));
+    expect(off).not.toContain('"audience"');
+    expect(off.split("\n").filter((l) => l.startsWith("Audience:"))).toEqual([]);
+    // The steering proposer reads the switch from the config, like the hint gate.
+    const steered = await steeringProposer.propose({
+      evidence,
+      state: { items: [] },
+      lookback: 25,
+      lessons,
+      config: { crossModel: { enabled: false, defaultAudience: "model" }, ...noHint },
+    });
+    expect(steered.steeringMessage).toBe(off);
+    // Hint ON: the same prompt plus exactly the hint section.
+    const hint = refineIssueHint(undefined);
+    expect(buildSteeringPrompt(evidence, 25, lessons, hint, { crossModel: false })).toBe(
+      off.replace("\n## Trajectory evidence", `\n${hint}\n\n## Trajectory evidence`),
+    );
+  });
+
   it("with the hint ON the prompt is BASE_PROMPT plus exactly the hint section", () => {
     const hint = refineIssueHint(undefined);
     const on = buildSteeringPrompt(evidence, 25, lessons, hint);

@@ -6,6 +6,7 @@ import {
   DEDUPE_THRESHOLD,
   DEFAULT_DEDUPE,
   EVIDENCE_MERGE_CAP,
+  buildSteeringPrompt,
   dedupeProposer,
   getProposer,
   listProposers,
@@ -15,6 +16,7 @@ import {
   tokenOverlap,
   tokenize,
   type SimilarityResult,
+  type SteeringPromptOptions,
 } from "../src/proposer.js";
 
 function item(
@@ -527,6 +529,56 @@ describe("steeringProposer", () => {
     );
     expect(lines.indexOf(audience[0]!)).toBe(scopeEnd + 2);
     expect(lines.filter((l) => l.includes('"audience"'))).toHaveLength(1);
+  });
+
+  // Review M2 (issue #51): with `crossModel.enabled: false` the tool boundary
+  // strips `audience`, so the prompt must not ask for it. The default keeps
+  // the line, so existing callers and the pinned prompt are unchanged.
+  it("drops the audience rule when crossModel is off (opts, or the config the steering proposer reads)", async () => {
+    const withRule = await steeringProposer.propose({
+      evidence: "e",
+      state: { items: [] },
+      lookback: 25,
+    });
+    const off = await steeringProposer.propose({
+      evidence: "e",
+      state: { items: [] },
+      lookback: 25,
+      config: { crossModel: { enabled: false, defaultAudience: "model" } },
+    });
+    expect(off.steeringMessage).not.toMatch(/^Audience:/m);
+    expect(off.steeringMessage).not.toContain('"audience"');
+    // Nothing else moved: taking the rule's own line out of the default
+    // prompt gives the disabled one, byte for byte (the blank line before
+    // the rule is the pre-0.26 separator between the scope block and the
+    // constraints, so it stays).
+    const audienceLine = withRule
+      .steeringMessage!.split("\n")
+      .find((l) => l.startsWith("Audience:"))!;
+    expect(withRule.steeringMessage!.replace(`\n${audienceLine}\n`, "\n")).toBe(
+      off.steeringMessage,
+    );
+    // An enabled block (explicitly, or absent) keeps the rule.
+    const configs: HarnessConfig[] = [
+      { crossModel: { enabled: true, defaultAudience: "model" } },
+      {},
+    ];
+    for (const config of configs) {
+      const on = await steeringProposer.propose({
+        evidence: "e",
+        state: { items: [] },
+        lookback: 25,
+        config,
+      });
+      expect(on.steeringMessage).toBe(withRule.steeringMessage);
+    }
+    // The builder takes the switch directly, for callers without a config
+    // (no hint here, so the bytes are fully determined by the switch).
+    const plain = (opts?: SteeringPromptOptions): string =>
+      buildSteeringPrompt("e", 25, undefined, undefined, opts);
+    expect(plain({ crossModel: false })).toBe(plain().replace(`\n${audienceLine}\n`, "\n"));
+    expect(plain({ crossModel: true })).toBe(plain());
+    expect(plain({})).toBe(plain());
   });
 
   it("appends the lessons digest only when provided (harnessing-level recursion)", async () => {

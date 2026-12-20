@@ -335,6 +335,15 @@ export async function executeHarnessMutate(
   //    another model's item is rejected with the two-model error (rolled back).
   const config = await loadConfig();
   const crossModel = config.crossModel ?? DEFAULT_CROSS_MODEL;
+  // With cross-model items OFF, `audience` joins the stripped fields below.
+  // Counted BEFORE the strip: a field the model deliberately set, dropped
+  // without a word, is a silent failure path — the agent would believe it
+  // shared a lesson that no other model is injected (review M2). The count
+  // feeds a NON-BLOCKING warning after the batch (nothing is rejected).
+  const audienceDropped = crossModel.enabled
+    ? 0
+    : incoming.filter((d) => (d.op === "create" || d.op === "update") && d.audience !== undefined)
+        .length;
   // `support`, `ownerModel` and `provenance` are SERVER-ONLY (support: review
   // r4341960971; ownerModel: per-model isolation promises the model can never
   // choose the owner — creates stamp to the active model, updates keep theirs;
@@ -348,7 +357,8 @@ export async function executeHarnessMutate(
   // merge, keep/drop, outcome loop, direct-apply proposers) call applyDeltas
   // directly and keep them; the proposers pass authoredBy:"agent" instead.
   // With cross-model items OFF, `audience` joins them: the feature is
-  // disabled, so a declared audience must not be honored either.
+  // disabled, so a declared audience must not be honored either (the caller
+  // is told through `audienceDropped` instead of being left in the dark).
   const deltas = incoming.map((d): Delta => {
     if (d.op !== "create" && d.op !== "update") return d;
     const copy: Delta & {
@@ -363,10 +373,16 @@ export async function executeHarnessMutate(
     if (!crossModel.enabled) delete copy.audience;
     return copy;
   });
-  // Evidence-grounding warnings (non-blocking): scan CREATE deltas for
-  // self-reported success with no trajectory artifact and surface the note
-  // in the result, teaching the boundary without rejecting the write.
+  // Warnings (non-blocking), the batch-level one first: (1) the kill switch
+  // dropped an `audience` the model asked for; (2) evidence-grounding — scan
+  // CREATE deltas for self-reported success with no trajectory artifact. Both
+  // teach the boundary in the result without rejecting the write.
   const warnings: string[] = [];
+  if (audienceDropped > 0) {
+    warnings.push(
+      `crossModel is disabled (crossModel.enabled: false in harness.json): audience was ignored on ${audienceDropped} delta(s); nothing was shared.`,
+    );
+  }
   deltas.forEach((d, i) => {
     if (d.op !== "create") return;
     const w = groundingWarning(d.evidence);
