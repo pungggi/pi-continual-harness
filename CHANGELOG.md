@@ -84,6 +84,9 @@ the git tags (`git tag -l`) and the [GitHub release history](https://github.com/
   shared notes would repeat in every block. `model` items pool per owner as
   before, and a shared item and a model item never merge. The calibration
   corpus export compares `not_dup` candidates in the same pools.
+- **`/harness adopt` skips `shared` source items.** Every model is injected a
+  shared item already; a copy would only add a model-bound duplicate that no
+  dedupe run can merge. The notification reports the skip count.
 - **`harness_mutate` declaration cost**: `audience` on create and update
   raises the pinned ceiling from 670 to 730 tokens (712 measured, +75; 739
   with Pi's codemode line, was 665). `harness_list` is unchanged at 120

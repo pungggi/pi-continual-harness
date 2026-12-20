@@ -505,6 +505,86 @@ describe("/harness adopt handler — project + ownership filters (review #25)", 
   });
 });
 
+describe("/harness adopt handler — shared source items are never copied (issue #51)", () => {
+  beforeEach(reset);
+
+  /** A source model holding one model-bound and one shared active item. */
+  function seedSource(): void {
+    applyDeltas(
+      [
+        {
+          op: "create",
+          kind: "memory",
+          content: "shared toolchain fact",
+          evidence: "e",
+          ownerModel: "anthropic/sonnet",
+          audience: "shared",
+        },
+        {
+          op: "create",
+          kind: "memory",
+          content: "sonnet-only quirk",
+          evidence: "e",
+          ownerModel: "anthropic/sonnet",
+        },
+      ] as Delta[],
+      () => {},
+    );
+  }
+
+  it("skips the shared item: every model is injected it already, a copy would only duplicate it", async () => {
+    const { pi, commands, ctx, sentMessages, notifications } = makeFakePi([]);
+    continualHarness(pi);
+    seedSource();
+    await commands.get("harness")!.handler("adopt --from anthropic/sonnet", ctx());
+    expect(sentMessages).toHaveLength(1);
+    expect(sentMessages[0]).toContain("sonnet-only quirk");
+    expect(sentMessages[0]).not.toContain("shared toolchain fact");
+    expect(
+      notifications.some((n) =>
+        /review for adoption 1 item\(s\) from anthropic\/sonnet \(1 already shared skipped\)\./.test(
+          n.msg,
+        ),
+      ),
+    ).toBe(true);
+  });
+
+  it("an all-shared source is nothing to adopt, and the notification says why", async () => {
+    const { pi, commands, ctx, sentMessages, notifications } = makeFakePi([]);
+    continualHarness(pi);
+    applyDeltas(
+      [
+        {
+          op: "create",
+          kind: "memory",
+          content: "shared toolchain fact",
+          evidence: "e",
+          ownerModel: "anthropic/sonnet",
+          audience: "shared",
+        },
+        {
+          op: "create",
+          kind: "memory",
+          content: "another shared fact",
+          evidence: "e",
+          ownerModel: "anthropic/sonnet",
+          audience: "shared",
+        },
+      ] as Delta[],
+      () => {},
+    );
+    await commands.get("harness")!.handler("adopt --from anthropic/sonnet", ctx());
+    expect(sentMessages).toHaveLength(0); // nothing steered: no copy needed
+    expect(
+      notifications.some((n) =>
+        /Nothing to adopt from anthropic\/sonnet: of 2 active item\(s\), 2 already shared \(injected under every model\)\./.test(
+          n.msg,
+        ),
+      ),
+    ).toBe(true);
+  });
+});
+
 describe("/harness adopt — binding-aware self-adopt guard (review #25)", () => {
   beforeEach(reset);
 

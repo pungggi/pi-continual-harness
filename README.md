@@ -495,10 +495,12 @@ How the binding is set and respected:
   the creates stamp to the **active** model via the normal create-stamping
   path — audited and `/tree`-rollback-able like every mutation. `--all` skips
   the filter; overlaps afterwards clean up with `/refine --proposer dedupe`.
-  Two store-level filters keep the copy honest (review #25): items scoped to
-  a **different project** are skipped (a copy would re-stamp them into this
-  session's project — adopt them from a session in that project instead),
-  and content the adopter already owns is skipped **before** the batch cap,
+  Three store-level filters keep the copy honest (review #25, issue #51).
+  Items scoped to a **different project** are skipped: a copy would re-stamp
+  them into this session's project, so adopt them from a session in that
+  project instead. `shared` source items are skipped too: every model is
+  injected them already, and a copy would only add a model-bound duplicate.
+  And content the adopter already owns is skipped **before** the batch cap,
   so re-running against a >20-item source reaches new items instead of
   re-selecting the same top ones. The self-adopt guard compares against the
   **resolved binding key** (`virtualBinding`-aware — under `physical` a

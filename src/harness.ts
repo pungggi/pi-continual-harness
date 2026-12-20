@@ -1097,13 +1097,19 @@ async function handleAdopt(
     );
     return;
   }
+  // Shared source items are SKIPPED, never copied (issue #51): every model
+  // is injected them already, so a copy would only add a model-bound
+  // duplicate that no dedupe run can merge (a shared item and a model item
+  // never pool). Like the two filters below, this runs before the cap.
+  const unshared = source.filter((i) => audienceOf(i) !== "shared");
+  const alreadyShared = source.length - unshared.length;
   // Foreign-project items are SKIPPED, not re-stamped: adopting an item
   // scoped to project A from a session in project B would stamp the copy with
   // B's slug, silently moving A's project facts into B's durable layer. Adopt
   // them from a session in that project instead (review #25).
   const slug = projectSlug(ctx.cwd);
-  const adoptable = source.filter((i) => i.scope !== "project" || i.project === slug);
-  const foreign = source.length - adoptable.length;
+  const adoptable = unshared.filter((i) => i.scope !== "project" || i.project === slug);
+  const foreign = unshared.length - adoptable.length;
   // Content the adopter already owns (exact match, any active state) is
   // skipped BEFORE the cap — otherwise a >cap source re-selects the same
   // highest-ranked items forever and the prompt's "skip what you own" never
@@ -1119,6 +1125,8 @@ async function handleAdopt(
     const reasons: string[] = [];
     if (ownedSkipped > 0) reasons.push(`${ownedSkipped} already owned (identical content)`);
     if (foreign > 0) reasons.push(`${foreign} scoped to another project`);
+    if (alreadyShared > 0)
+      reasons.push(`${alreadyShared} already shared (injected under every model)`);
     ctx.ui.notify(
       `Nothing to adopt from ${from}: of ${source.length} active item(s), ${reasons.join(", ")}.`,
       "warning",
@@ -1131,6 +1139,7 @@ async function handleAdopt(
     bits.push(`capped to the ${items.length} highest-importance of ${pool.length}`);
   if (ownedSkipped > 0) bits.push(`${ownedSkipped} already owned`);
   if (foreign > 0) bits.push(`${foreign} foreign-project skipped`);
+  if (alreadyShared > 0) bits.push(`${alreadyShared} already shared skipped`);
   const suffix = bits.length > 0 ? ` (${bits.join("; ")})` : "";
   pi.sendUserMessage(buildAdoptPrompt(items, from, { all: rest.includes("--all") }), {
     deliverAs: "followUp",

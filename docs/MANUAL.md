@@ -677,8 +677,12 @@ the **resolved binding key** (`virtualBinding`-aware: under `physical` a
 router selection adopts as the routed model, so the guard sees the same key
 create-stamping uses) — all warn and do nothing.
 
-Two store-level filters run before the batch cap (review #25):
+Three store-level filters run before the batch cap (review #25):
 
+- **Shared source items are skipped, never copied** (0.26.0, issue #51).
+  Every model is injected a `shared` item already, so a copy would only add a
+  model-bound duplicate that no dedupe run can merge (a shared item and a
+  model item never pool). The notification reports the skip count.
 - **Foreign-project items are skipped, not re-stamped.** Adopting an item
   scoped to project A from a session in project B would stamp the copy with
   B's slug, silently moving A's project facts into B's durable layer —
