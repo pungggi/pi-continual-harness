@@ -5,6 +5,26 @@
 // production pi, where all turn_end subscribers fire) — use fire() to invoke.
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { loadConfig, resetConfigCache } from "../src/config.js";
+
+/**
+ * Prime the config cache with a NON-EXISTENT temp path, so no handler or
+ * tool called from this test file ever reads the developer's real
+ * ~/.pi/agent/harness.json (whose `autoImport` / `crossModel` settings would
+ * otherwise leak into the test). Call it from a `beforeEach` / reset helper.
+ * A missing file resolves to the shipped defaults.
+ */
+export async function primeDefaultConfig(): Promise<void> {
+  resetConfigCache();
+  await loadConfig(
+    join(
+      tmpdir(),
+      `pi-ch-test-no-config-${process.pid}-${Math.random().toString(36).slice(2)}.json`,
+    ),
+  );
+}
 
 export type Handler = (event?: unknown, ctx?: unknown) => unknown | Promise<unknown>;
 

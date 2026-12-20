@@ -20,13 +20,15 @@ import { renderHarnessBlock, resetInjectionStats } from "../src/inject.js";
 import { renderListReport } from "../src/list.js";
 import { executeHarnessMutate } from "../src/tools.js";
 import { loadConfig, resetConfigCache } from "../src/config.js";
-import { makeFakePi } from "./helpers.js";
+import { makeFakePi, primeDefaultConfig } from "./helpers.js";
 import { DEFAULT_PROVENANCE, normalizeProvenance, type HarnessItem } from "../src/types.js";
 
-function reset(): void {
+async function reset(): Promise<void> {
   reconstruct([]);
   setActiveModelKey(undefined);
   resetInjectionStats();
+  // harness_mutate reads the config (crossModel) — never the real harness.json.
+  await primeDefaultConfig();
 }
 
 /** A trusted (owner/legacy) item, bound to the test model. */

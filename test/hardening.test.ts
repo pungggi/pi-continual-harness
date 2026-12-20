@@ -19,7 +19,7 @@ import { executeHarnessMutate, groundingWarning, validateDeltas } from "../src/t
 import { runHarnessCommand } from "../src/harness.js";
 import { handleAutoExportTurnEnd, resetDurableSync, syncDurableOnStart } from "../src/durable.js";
 import { loadConfig, resetConfigCache } from "../src/config.js";
-import { makeFakePi } from "./helpers.js";
+import { makeFakePi, primeDefaultConfig } from "./helpers.js";
 
 describe("reconstruct coerces corrupt snapshot field types", () => {
   it("drops items with an unsalvageable id/kind/content and normalizes the rest", () => {
@@ -195,8 +195,9 @@ describe("durable sync with an unreadable layer (review finding)", () => {
 });
 
 describe("/harness subcommands warn on invalid flags (no silent fallback)", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     reconstruct([]);
+    await primeDefaultConfig(); // harness_mutate reads the config (crossModel)
   });
 
   /** Run one /harness invocation against a fresh fake; return its notify
@@ -361,9 +362,10 @@ describe("harness_mutate boundary guard (validateDeltas)", () => {
 });
 
 describe("evidence grounding warning (self-reported-success detector)", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     reconstruct([]);
     setActiveModelKey(undefined);
+    await primeDefaultConfig(); // harness_mutate reads the config (crossModel)
   });
 
   it("flags self-praise with no trajectory artifact", () => {

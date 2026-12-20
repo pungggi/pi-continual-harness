@@ -54,12 +54,20 @@ function ctxWithModel(
   return { model: { provider, id, ...(api ? { api } : {}) } };
 }
 
-function reset(): void {
+async function reset(): Promise<void> {
   reconstruct([]);
   setActiveModelKey(undefined);
-  // before_agent_start now reads the injection config; drop any cached config so
-  // these isolation tests don't inherit a stray cache entry from another file.
-  resetConfigCache();
+  // The handlers and both tools read the config (injection, provenance,
+  // crossModel). Prime the cache with a NON-EXISTENT temp path so these tests
+  // run on the shipped defaults and never read the developer's real
+  // ~/.pi/agent/harness.json (nor inherit a stray cache entry from another
+  // file). A test that needs other settings loads its own temp file after this.
+  await loadConfig(
+    join(
+      tmpdir(),
+      `pi-ch-test-no-config-${process.pid}-${Math.random().toString(36).slice(2)}.json`,
+    ),
+  );
 }
 
 describe("renderHarnessBlock — strict per-model isolation", () => {
@@ -420,7 +428,7 @@ describe("harness_mutate — stamps create with the active model", () => {
   });
 });
 
-describe("harness_mutate — isolation enforces update/delete on the active model", () => {
+describe("harness_mutate — ownership of update/delete (strict only while crossModel is disabled)", () => {
   beforeEach(reset);
 
   // Since issue #51 any model may update or delete any item BY DEFAULT (the
@@ -430,6 +438,7 @@ describe("harness_mutate — isolation enforces update/delete on the active mode
   it("crossModel disabled: rejects an update targeting another model's item (atomic rollback)", async () => {
     const dir = mkdtempSync(join(tmpdir(), "pi-ch-iso-"));
     writeFileSync(join(dir, "harness.json"), JSON.stringify({ crossModel: { enabled: false } }));
+    resetConfigCache(); // override the default path reset() primed
     await loadConfig(join(dir, "harness.json"));
     try {
       applyDeltas(
@@ -464,6 +473,7 @@ describe("harness_mutate — isolation enforces update/delete on the active mode
   it("crossModel disabled: rejects a delete targeting another model's item", async () => {
     const dir = mkdtempSync(join(tmpdir(), "pi-ch-iso2-"));
     writeFileSync(join(dir, "harness.json"), JSON.stringify({ crossModel: { enabled: false } }));
+    resetConfigCache(); // override the default path reset() primed
     await loadConfig(join(dir, "harness.json"));
     try {
       applyDeltas(
