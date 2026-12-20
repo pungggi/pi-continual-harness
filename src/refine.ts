@@ -45,7 +45,12 @@ import { buildClassify } from "./classify.js";
 import { handleRefineChecks } from "./checks.js";
 import { resolveBindingKey, branchEntries } from "./vmodel.js";
 import type { AnyEntry, AppliedDelta } from "./types.js";
-import { loadConfig, projectSlug } from "./config.js";
+import {
+  DEFAULT_CROSS_MODEL,
+  loadConfig,
+  projectSlug,
+  type NormalizedCrossModel,
+} from "./config.js";
 import { defaultLayerPaths } from "./durable.js";
 
 const DEFAULT_EVIDENCE_BYTES = 16000;
@@ -178,9 +183,15 @@ async function buildProposeInput(
   // Harnessing-level recursion (Harness² arXiv 2610.14224): the improvement
   // process learns from what past improvement yielded. The digest is built
   // from evidence-gated signals only (citations, keeps/drops, refine-run
-  // outcomes), filtered to the ACTIVE MODEL's items (blank-harness isolation
-  // holds for lessons too), and stays empty when there is nothing to say.
-  const lessons = buildLessonsDigest(getState(), branch, { ownerKey: ownerKey ?? "" });
+  // outcomes), filtered to what the ACTIVE MODEL is INJECTED (issue #51: the
+  // `shared` items whoever owns them, plus its own) and stays empty when there
+  // is nothing to say. The cross-model switch is passed through explicitly:
+  // under the same config as injection, so a disabled feature never feeds the
+  // improver a shared lesson the next request then withholds.
+  const lessons = buildLessonsDigest(getState(), branch, {
+    ownerKey: ownerKey ?? "",
+    crossModel: (config.crossModel ?? DEFAULT_CROSS_MODEL).enabled,
+  });
   return {
     config: proposerConfig,
     // Inject a one-shot model completion (built from ctx) so dedicated-model
@@ -204,13 +215,16 @@ async function buildProposeInput(
  *  state before throwing, so we surface the failure as an audited no-op
  *  rather than crashing /refine. Creates are stamped with the active model so
  *  proposer-authored notes bind to the model driving the turn (the steering
- *  path is stamped in the harness_mutate tool instead). */
+ *  path is stamped in the harness_mutate tool instead).
+ *  `crossModel` is the config's resolved block: a create that omits
+ *  `audience` gets ITS default, like every other create (see the opts below). */
 function applyProposedDeltas(
   pi: ExtensionAPI,
   ctx: ExtensionContext,
   proposerName: string,
   proposed: ProposedDelta[],
   ownerKey: string | undefined,
+  crossModel: NormalizedCrossModel,
 ): { applied: number; appliedDeltas: AppliedDelta[]; applyError?: string } {
   try {
     const appliedDeltas = applyDeltas(
@@ -227,7 +241,16 @@ function applyProposedDeltas(
       // to trusted (owner) items. Same trust boundary as the harness_mutate
       // tool; rule-based proposers (dedupe merge) rewrite content too, so a
       // merged owner item honestly flips to agent.
-      { authoredBy: "agent" },
+      //
+      // defaultAudience (issue #51): a proposer's create that omits the field
+      // gets the CONFIGURED default, exactly like a harness_mutate create — a
+      // direct-apply proposer writes through the same store rule, so one config
+      // key decides what a new item reaches. "model" with the feature off:
+      // the pre-0.26 isolation has no shared audience to default to.
+      {
+        authoredBy: "agent",
+        defaultAudience: crossModel.enabled ? crossModel.defaultAudience : "model",
+      },
     );
     ctx.ui.notify(
       `Proposer "${proposerName}" applied ${appliedDeltas.length} delta(s) directly.`,
@@ -291,7 +314,14 @@ export async function runRefine(
 
   const { applied, appliedDeltas, applyError } =
     proposedDeltas.length > 0
-      ? applyProposedDeltas(pi, ctx, proposer.name, proposedDeltas, proposeCtx.ownerKey)
+      ? applyProposedDeltas(
+          pi,
+          ctx,
+          proposer.name,
+          proposedDeltas,
+          proposeCtx.ownerKey,
+          proposeCtx.config.crossModel ?? DEFAULT_CROSS_MODEL,
+        )
       : { applied: 0, appliedDeltas: [] as AppliedDelta[], applyError: undefined };
 
   // Audit trail (branchable via /tree). `source` distinguishes manual /refine
