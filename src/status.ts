@@ -450,9 +450,7 @@ export function renderStatusReport(
   // of each holding is shared. An owner with nothing shared prints the bare
   // total ("model" is the default class).
   if (r.owners.length > 0) {
-    lines.push(
-      `Owners: ${r.owners.map((o) => ownerTally(o.key, o, { bareModel: true })).join(", ")}.`,
-    );
+    lines.push(`Owners: ${r.owners.map((o) => ownerTally(o.key, o)).join(", ")}.`);
   }
   // What the active model is INJECTED — not just what it owns (issue #51).
   if (r.model.key) {

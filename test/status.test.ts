@@ -429,7 +429,7 @@ describe("renderStatusReport", () => {
     // Issue #51: the audience band closes line 1; the per-owner tally and the
     // active model's visibility are their own lines.
     expect(text).toContain("— scope 1 global / 0 project — audience 0 shared / 1 model.");
-    expect(text).toContain("Owners: test/main (1).");
+    expect(text).toContain("Owners: test/main (1: 1 model).");
     expect(text).toContain(
       "Visible to [test/main]: 1 active (0 shared + 1 own) across 1 model(s).",
     );

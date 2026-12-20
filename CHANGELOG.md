@@ -67,7 +67,8 @@ the git tags (`git tag -l`) and the [GitHub release history](https://github.com/
 - New exports: `AUDIENCE_VALUES`, `type Audience`, `DEFAULT_AUDIENCE`,
   `audienceOf`, `isVisibleTo`, `type VisibilityOptions`, `duplicateKey`,
   `type MutationAudit`, `type MutationOp`, `migrateAudience`,
-  `DEFAULT_CROSS_MODEL`, `buildSharePrompt`.
+  `DEFAULT_CROSS_MODEL`, `buildSharePrompt`, `selectShareCandidates`,
+  `tallyAudience`, `type AudienceCount`, `type AudienceTally`.
 
 ### Changed
 

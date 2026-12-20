@@ -411,7 +411,7 @@ this:
 
 ```text
 Harness: 21 active / 21 total — prompt 3, memory 18, skill 0, subagent 0 — scope 18 global / 3 project — audience 12 shared / 9 model.
-Owners: zai/glm-5.4 (14: 10 shared, 4 model), zai/glm-5.3 (4: 2 shared, 2 model), cheapestinference/deepseek-v4.1-flash (3).
+Owners: zai/glm-5.4 (14: 10 shared, 4 model), zai/glm-5.3 (4: 2 shared, 2 model), cheapestinference/deepseek-v4.1-flash (3: 3 model).
 Visible to [zai/glm-5.4]: 16 active (12 shared + 4 own) across 3 model(s).
 ```
 
@@ -1101,7 +1101,7 @@ budget, pinned in [`test/schemas.test.ts`](../test/schemas.test.ts):
 - **`harness_mutate`**: ceiling 730 estimated tokens (712 measured). The
   `audience` field (0.26.0) added 75 tokens, so the ceiling rose from 670 on
   purpose (739 with Pi's codemode line, was 665).
-- **`harness_list`**: ceiling 130 estimated tokens (120 measured; 141 with
+- **`harness_list`**: ceiling 130 estimated tokens (120 measured; 143 with
   the codemode line).
 
 The estimate is Pi's own (characters / 3.5). This keeps the package's share

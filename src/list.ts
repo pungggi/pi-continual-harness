@@ -106,18 +106,14 @@ export function audienceClasses(c: AudienceCount): string {
 }
 
 /** One owner in a tally line: `zai/glm-5.4 (14: 10 shared, 4 model)`. An
- *  orphan owner prints as `(orphan)`. With `bareModel` an owner that holds
- *  nothing shared prints the bare total (`(3)`): "model" is the default
- *  class, so spelling it out adds nothing on the status Owners line; the
- *  harness_list `Tally:` line keeps the explicit class on every owner. */
-export function ownerTally(
-  key: string,
-  count: AudienceCount,
-  opts: { bareModel?: boolean } = {},
-): string {
+ *  orphan owner prints as `(orphan)`. The class breakdown is always spelled
+ *  out (an owner with one class prints `4 model`, never a bare `(4)`): the
+ *  same owner must read the same way on every surface (harness_list's
+ *  `Tally:` line, the /harness list header, /harness status's `Owners:`
+ *  line), and a bare total would hide whether an owner holds shared items. */
+export function ownerTally(key: string, count: AudienceCount): string {
   const classes = audienceClasses(count);
-  const bare = opts.bareModel === true && count.shared === 0;
-  return `${key || "(orphan)"} (${count.shared + count.model}${classes && !bare ? `: ${classes}` : ""})`;
+  return `${key || "(orphan)"} (${count.shared + count.model}${classes ? `: ${classes}` : ""})`;
 }
 
 /** True when an item belongs to the durable layer(s) the options select. */

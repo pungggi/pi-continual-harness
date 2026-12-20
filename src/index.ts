@@ -132,6 +132,9 @@ export {
   preview,
   renderListReport,
   selectListItems,
+  tallyAudience,
+  type AudienceCount,
+  type AudienceTally,
   type ListOptions,
   type ListScope,
 } from "./list.js";
@@ -229,6 +232,12 @@ export {
 // source selection. Re-exported for tests and companion packages without
 // reaching into internal paths.
 export { ADOPT_BATCH_CAP, buildAdoptPrompt, selectAdoptSource } from "./harness.js";
+
+// /harness share (issue #51): the reviewable path from a model-bound item to
+// a `shared` one. The pure steering-prompt builder (the agent classifies
+// every active model-bound item generalizes vs stays) and the candidate
+// selection it lists. Re-exported for tests and companion packages.
+export { buildSharePrompt, selectShareCandidates } from "./harness.js";
 
 // Cross-package issue proposer (0.25.0, issues.ts): pure candidate detection
 // (paths + packages outside the cwd), the ask-first steering prompt, and the

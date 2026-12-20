@@ -310,13 +310,15 @@ describe("harness_list — the whole-store Tally line and structuredContent.tall
   }
 
   it("trails a non-empty result, computed over the WHOLE store: owners in first-appearance order, non-zero classes only", async () => {
-    seedFourOwners();
+    const [, a2] = seedFourOwners();
     setActiveModelKey(GLM_54);
     const lines = (await list({})).content[0]!.text.split("\n");
     // The view holds a1, b1, b2 and the two shared deepseek items (5 rows ×
     // 2 lines) ...
     expect(lines).toHaveLength(11);
-    expect(lines.slice(0, 10).some((l) => l.includes("a2"))).toBe(false); // hidden: glm-5.3's own note
+    // Hidden: glm-5.3's own note. Match on its ITEM ID, never on the bare
+    // content: ids are base36 and may contain "a2" by chance (a flaky test).
+    expect(lines.slice(0, 10).some((l) => l.includes(`[${a2!.id}]`))).toBe(false);
     // ... but the tally names every owner, including the ones the view hides.
     expect(lines.at(-1)).toBe(
       `Tally: ${GLM_53} (2: 1 shared, 1 model), ${GLM_54} (2: 2 model), (orphan) (1: 1 model), ${DS} (2: 2 shared) — audience: 3 shared, 4 model.`,
@@ -542,7 +544,7 @@ describe("/harness status — audience band, owner tally, visible line (issue #5
     });
     expect(renderStatusReport(r, { durable: " Durable: x" }).split("\n").slice(0, 3)).toEqual([
       "Harness: 21 active / 22 total — prompt 3, memory 18, skill 0, subagent 0 — scope 18 global / 3 project — audience 12 shared / 9 model.",
-      `Owners: ${GLM_54} (14: 10 shared, 4 model), ${GLM_53} (4: 2 shared, 2 model), ${DS} (3).`,
+      `Owners: ${GLM_54} (14: 10 shared, 4 model), ${GLM_53} (4: 2 shared, 2 model), ${DS} (3: 3 model).`,
       `Visible to [${GLM_54}]: 16 active (12 shared + 4 own) across 3 model(s).`,
     ]);
     // …and the report fields behind them.
@@ -570,8 +572,9 @@ describe("/harness status — audience band, owner tally, visible line (issue #5
       { key: "(orphan)", shared: 0, model: 1 },
     ]);
     const lines = renderStatusReport(r, { durable: " D" }).split("\n");
-    // An owner with nothing shared prints the bare total — the orphan too.
-    expect(lines[1]).toBe("Owners: a (2), b (2: 2 shared), (orphan) (1).");
+    // Every owner spells out its class breakdown, the orphan included: the
+    // same owner reads the same way on every surface (harness_list, list).
+    expect(lines[1]).toBe("Owners: a (2: 2 model), b (2: 2 shared), (orphan) (1: 1 model).");
     // No model key → no Visible line; the report still splits active items.
     expect(lines.some((l) => l.startsWith("Visible to ["))).toBe(false);
     expect(r.model).toEqual({ visible: 5, shared: 2, own: 3, models: 2 });
@@ -617,7 +620,7 @@ describe("/harness status — audience band, owner tally, visible line (issue #5
     // The fake ctx's model is test/main.
     const { run } = setup();
     const msg = (await run("status")).msg;
-    expect(msg).toContain(`Owners: ${GLM_53} (2: 1 shared, 1 model), test/main (1).`);
+    expect(msg).toContain(`Owners: ${GLM_53} (2: 1 shared, 1 model), test/main (1: 1 model).`);
     expect(msg).toContain("Visible to [test/main]: 2 active (1 shared + 1 own) across 2 model(s).");
   });
 });
