@@ -11,10 +11,18 @@
 // → legacy "all items, in store order".
 //
 // Policy (pure, deterministic, unit-tested in test/select.test.ts):
-//   1. FILTER — active items bound to the active model (strict per-model
-//      isolation, same rule inject.ts always enforced).
+//   1. AUDIENCE — an item is a candidate when it is active AND visible to the
+//      active model. That rule lives in ONE place (src/audience.ts,
+//      isVisibleTo — the same predicate the lessons digest and the outcome
+//      loop use): a `shared` item is injected under EVERY model,
+//      a `model` item only under its owner's binding key. With no known model
+//      (`ownerKey` undefined) the `shared` items stay candidates; with
+//      `crossModel: false` every item counts as model-bound (the pre-0.26
+//      isolation, restored by one config key).
 //   2. ORDER  — importance desc; ties keep store/insertion order (stable), so
-//      the highest-fitness notes lead each section.
+//      the highest-fitness notes lead each section. Shared and own items
+//      compete in this ONE order: a shared lesson outranks a low-importance
+//      own note exactly as another own note would.
 //   3. TRUST  — with `provenance.priority` (default on), trusted items win
 //      EVERY contention: they fill each kind's `maxPerKind` slots first AND
 //      the token budget before agent-authored ones (importance order
@@ -32,6 +40,7 @@
 // the decision is fully unit-testable without a live pi runtime (the same
 // factoring pattern remind.ts / auto-refine.ts / outcome.ts use).
 
+import { isVisibleTo, type VisibilityOptions } from "./audience.js";
 import type { ComponentKind, HarnessItem, NormalizedProvenance } from "./types.js";
 import { DEFAULT_PROVENANCE, KIND_ORDER } from "./types.js";
 
@@ -100,7 +109,10 @@ export function estimateTokens(
 export interface SelectionResult {
   /** Chosen items, grouped by KIND_ORDER, importance-desc within each group. */
   selected: HarnessItem[];
-  /** Active items for the model that did NOT make the cut (per-kind + budget). */
+  /** Items VISIBLE to the model (active + audience match) that did NOT make
+   *  the cut (per-kind + budget). Items the model cannot see — another
+   *  model's model-bound notes, inactive ones — are never candidates and so
+   *  are never counted: the footer reports what THIS model is missing. */
   omitted: number;
   /** True when any item was dropped (drives the transparency footer). */
   truncated: boolean;
@@ -122,26 +134,37 @@ function byImportance(a: Ranked, b: Ranked): number {
  * decision. See the module doc for the policy.
  *
  * `items` is read-only here — callers (inject.ts) pass `getState().items` plus
- * the active model key; nothing is mutated. `prov` is the resolved provenance
- * policy (defaults on): `priority` trust-partitions the queue, `label` makes
- * the cost estimate include the unverified markers/intro that inject.ts will
- * render.
+ * the active model key; nothing is mutated.
+ *
+ * `ownerKey` is the active model's binding key. `undefined` (no model known)
+ * leaves exactly the `shared` items as candidates — never another model's
+ * model-bound notes. `visibility` carries the `crossModel.enabled` switch
+ * (default on): `{ crossModel: false }` treats every item as model-bound.
+ *
+ * `prov` is the resolved provenance policy (defaults on): `priority`
+ * trust-partitions the queue, `label` makes the cost estimate include the
+ * unverified markers/intro that inject.ts will render.
  */
 export function selectForInjection(
   items: HarnessItem[],
-  ownerKey: string,
+  ownerKey: string | undefined,
   cfg?: Partial<InjectionConfig>,
   prov?: NormalizedProvenance,
+  visibility?: VisibilityOptions,
 ): SelectionResult {
   const n = normalizeInjection(cfg);
   const provPolicy = prov ?? DEFAULT_PROVENANCE;
 
-  // 1. FILTER: group active items bound to the active model, per kind, in
-  //    store order. (Importance ranking happens below, only when enabled.)
+  // 1. AUDIENCE: group the items VISIBLE to the active model, per kind, in
+  //    store order — active AND (shared, or owned by `ownerKey`); the rule
+  //    itself is audience.ts's, so it cannot drift from the other surfaces.
+  //    Invisible items are dropped here, BEFORE anything is counted as
+  //    omitted: they were never this model's candidates. (Importance ranking
+  //    happens below, only when enabled.)
   const groups = new Map<ComponentKind, Ranked[]>();
   for (const kind of KIND_ORDER) groups.set(kind, []);
   items.forEach((item, index) => {
-    if (item.active && item.ownerModel === ownerKey) {
+    if (item.active && isVisibleTo(item, ownerKey, visibility)) {
       groups.get(item.kind)!.push({ item, index });
     }
   });

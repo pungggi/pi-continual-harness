@@ -1,8 +1,9 @@
 // Unit tests for the injection selection policy (src/select.ts).
 //
 // Selection is ON BY DEFAULT, so the highest-value tests here pin the policy:
-//   - filter (active + owner)            - importance-ordered, stable ties
-//   - maxPerKind cap                      - maxTokens budget (round-robin, skip-not-stop)
+//   - audience (active + visible: shared for every model, own for the owner)
+//   - importance-ordered, stable ties   - maxPerKind cap
+//   - maxTokens budget (round-robin, skip-not-stop)
 //   - opt-out (enabled:false → legacy)    - normalizeInjection coercion
 
 import { describe, it, expect } from "vitest";
@@ -82,7 +83,7 @@ describe("selectForInjection — filter + order", () => {
     expect(r.truncated).toBe(false);
   });
 
-  it("keeps only active items bound to the active model", () => {
+  it("keeps only active items visible to the active model", () => {
     const items = [
       item({ kind: "prompt", content: "mine-active" }),
       item({ kind: "prompt", content: "inactive", active: false }),
@@ -123,6 +124,154 @@ describe("selectForInjection — filter + order", () => {
     ];
     const r = selectForInjection(items, "anthropic/sonnet");
     expect(r.selected.map((i) => i.kind)).toEqual(["prompt", "memory", "skill", "subagent"]);
+  });
+});
+
+// Issue #51: the first policy step is the audience rule (src/audience.ts), no
+// longer a strict owner equality — `shared` items are candidates for every
+// model, `model` items only for their owner. Everything downstream (order,
+// trust, caps, budget, omitted) treats the two alike.
+describe("selectForInjection — audience (shared items, issue #51)", () => {
+  const ME = "anthropic/sonnet";
+  const shared = (
+    partial: Partial<HarnessItem> & Pick<HarnessItem, "kind" | "content">,
+  ): HarnessItem => item({ audience: "shared", ...partial });
+
+  it("shared + own items compete in ONE importance order", () => {
+    const items = [
+      item({ kind: "prompt", content: "own-low", importance: 0.3 }),
+      shared({
+        kind: "prompt",
+        content: "shared-high",
+        importance: 0.9,
+        ownerModel: "google/gemini",
+      }),
+      item({ kind: "prompt", content: "own-high", importance: 0.8 }),
+      item({
+        kind: "prompt",
+        content: "foreign-bound",
+        importance: 0.99,
+        ownerModel: "google/gemini",
+      }),
+      shared({ kind: "prompt", content: "shared-mine", importance: 0.1, ownerModel: ME }),
+    ];
+    const r = selectForInjection(items, ME);
+    // Importance decides — not who owns the item, nor shared-before-own.
+    expect(r.selected.map((i) => i.content)).toEqual([
+      "shared-high",
+      "own-high",
+      "own-low",
+      "shared-mine",
+    ]);
+    // The foreign model-bound item was never a candidate: not selected, not omitted.
+    expect(r.omitted).toBe(0);
+  });
+
+  it("shared and own items share ONE budget: a low-importance own note yields its slot", () => {
+    const items = [
+      item({ kind: "prompt", content: "own", importance: 0.5 }),
+      shared({
+        kind: "prompt",
+        content: "shared",
+        importance: 0.9,
+        ownerModel: "google/gemini",
+      }),
+    ];
+    const r = selectForInjection(items, ME, { maxPerKind: 1 });
+    expect(r.selected.map((i) => i.content)).toEqual(["shared"]);
+    expect(r.omitted).toBe(1); // the own note — a visible item that lost the cap
+    expect(r.truncated).toBe(true);
+  });
+
+  it("an undefined key selects the shared items only", () => {
+    const items = [
+      item({ kind: "prompt", content: "own", importance: 0.9 }),
+      shared({ kind: "memory", content: "shared-a", ownerModel: "google/gemini" }),
+      shared({ kind: "memory", content: "shared-b", ownerModel: ME }),
+    ];
+    const r = selectForInjection(items, undefined);
+    expect(r.selected.map((i) => i.content)).toEqual(["shared-a", "shared-b"]); // store order on ties
+    expect(r.omitted).toBe(0);
+    // No shared item → nothing is a candidate for an unknown model.
+    const bound = selectForInjection([items[0]!], undefined);
+    expect(bound.selected).toEqual([]);
+    // ...in the legacy mode too (store order, no omitted).
+    expect(
+      selectForInjection(items, undefined, { enabled: false }).selected.map((i) => i.content),
+    ).toEqual(["shared-a", "shared-b"]);
+  });
+
+  it("omitted counts visible items only — never another model's or an inactive one", () => {
+    const items = [
+      item({ kind: "prompt", content: "a", importance: 0.9 }),
+      item({ kind: "prompt", content: "b", importance: 0.5 }), // visible, loses the cap
+      item({
+        kind: "prompt",
+        content: "foreign-bound",
+        importance: 0.99,
+        ownerModel: "google/gemini",
+      }),
+      shared({
+        kind: "prompt",
+        content: "shared-low",
+        importance: 0.2,
+        ownerModel: "google/gemini",
+      }), // visible, loses the cap
+      item({ kind: "prompt", content: "off", importance: 0.99, active: false }),
+      shared({
+        kind: "prompt",
+        content: "shared-off",
+        importance: 0.99,
+        active: false,
+        ownerModel: "google/gemini",
+      }),
+    ];
+    const r = selectForInjection(items, ME, { maxPerKind: 1 });
+    expect(r.selected.map((i) => i.content)).toEqual(["a"]);
+    // b + shared-low = 2 visible losers; the foreign and the two inactive ones are invisible.
+    expect(r.omitted).toBe(2);
+  });
+
+  it("the visibility option: crossModel false treats every item as model-bound", () => {
+    const items = [
+      item({ kind: "prompt", content: "own", importance: 0.5 }),
+      shared({ kind: "prompt", content: "shared-mine", importance: 0.4, ownerModel: ME }),
+      shared({
+        kind: "prompt",
+        content: "shared-foreign",
+        importance: 0.9,
+        ownerModel: "google/gemini",
+      }),
+    ];
+    const off = selectForInjection(items, ME, undefined, undefined, { crossModel: false });
+    expect(off.selected.map((i) => i.content)).toEqual(["own", "shared-mine"]);
+    // The foreign shared item is now invisible: not omitted.
+    expect(off.omitted).toBe(0);
+    // An explicit true is the default.
+    const on = selectForInjection(items, ME, undefined, undefined, { crossModel: true });
+    expect(on).toEqual(selectForInjection(items, ME));
+    expect(on.selected.map((i) => i.content)).toEqual(["shared-foreign", "own", "shared-mine"]);
+    // With the switch off nothing is shared, so an undefined key selects nothing.
+    expect(
+      selectForInjection(items, undefined, undefined, undefined, { crossModel: false }).selected,
+    ).toEqual([]);
+  });
+
+  it("applies the trust priority to shared items exactly as to own ones", () => {
+    // A trusted shared item of another owner outranks an agent-authored own
+    // note at higher importance: trust is a property of the item, not of its owner.
+    const items = [
+      item({ kind: "prompt", content: "own-agent", importance: 0.9, provenance: "agent" }),
+      shared({
+        kind: "prompt",
+        content: "shared-trusted",
+        importance: 0.2,
+        ownerModel: "google/gemini",
+      }),
+    ];
+    const r = selectForInjection(items, ME, { maxPerKind: 1 });
+    expect(r.selected.map((i) => i.content)).toEqual(["shared-trusted"]);
+    expect(r.omitted).toBe(1);
   });
 });
 
