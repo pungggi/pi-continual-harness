@@ -26,7 +26,8 @@ import type { ExtensionAPI, ExtensionContext, TurnEndEvent } from "@earendil-wor
 import { isVisibleTo, visibilityOf } from "./audience.js";
 import { DEFAULT_REF_BUMP, loadConfig } from "./config.js";
 import { turnEndedBadly } from "./auto-refine.js";
-import { bumpImportance, getState, makePersist, modelKey } from "./store.js";
+import { bumpImportance, getState, makePersist } from "./store.js";
+import { resolveBindingKey } from "./vmodel.js";
 import { messageText } from "./refine.js";
 import type { AnyEntry } from "./types.js";
 
@@ -102,7 +103,14 @@ export async function handleOutcomeTurnEnd(
   // `crossModel.enabled: false` makes shared items model-bound again, i.e.
   // citable by their owner only, and ignores the groups. visibilityOf is the
   // one conversion of the config block every surface shares.
-  const key = modelKey(ctx.model);
+  //
+  // The key is the binding key under the CONFIGURED policy (virtualBinding),
+  // resolved exactly as injection, status and adopt resolve it. Under
+  // "physical" with a router selection the prompt carried the ROUTED
+  // model's items, so those are what a citation can honestly name. (Before
+  // the model groups this loop keyed by the raw selection: a router session
+  // under "physical" could then cite the shared items only.)
+  const key = resolveBindingKey(ctx.model, entries, config.virtualBinding);
   const citable = new Set(
     getState()
       .items.filter((i) => i.active && isVisibleTo(i, key, visibilityOf(config.crossModel)))

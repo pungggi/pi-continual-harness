@@ -33,8 +33,9 @@ export const KEEP_DROP_BUMP = 0.1;
  * Injection audience of an item (issue #51, Option C). "shared": a
  * model-agnostic lesson, injected under EVERY model and maintainable from
  * every model (one correction, one item). "model" (the default): injected
- * only for its `ownerModel`, so one model's quirks never leak into another's
- * context — but still maintainable from every model. The one list the tool
+ * only for its owner's effective key (its `ownerModel`, or that model's
+ * group under `crossModel.modelGroups`), so one model's quirks never leak
+ * into another's context — but still maintainable from every model. The one list the tool
  * schemas derive their enum from (schemas.ts). Read an item's audience through
  * audienceOf() (src/audience.ts), never by comparing the raw field: an absent
  * value (legacy snapshots, durable files without the sub-line) IS "model".
@@ -148,7 +149,8 @@ export interface HarnessItem {
   /**
    * The model this item belongs to, as "provider/id". Empty string = orphan
    * (not yet adopted by any model). Ownership decides INJECTION (a `model`
-   * item is injected only for this key; a `shared` one under every model),
+   * item is injected only for its owner's effective key: this model, or its
+   * model group; a `shared` one under every model),
    * who created the item, and the per-owner tallies — never who may edit it:
    * any model can maintain any item (issue #51). Orphans are adopted by the
    * active model on first contact (see store.ts).

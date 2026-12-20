@@ -32,7 +32,14 @@ import {
   groupOf,
   isVisibleTo,
 } from "../src/audience.js";
-import { loadConfig, normalizeCrossModel, resetConfigCache } from "../src/config.js";
+import { isModelGroups, loadConfig, normalizeCrossModel, resetConfigCache } from "../src/config.js";
+import {
+  memoizedTokenOverlap,
+  tokenOverlap,
+  tokenOverlapSets,
+  tokenSet,
+  tokenize,
+} from "../src/similarity.js";
 import { harnessListTool, harnessMutateTool } from "../src/schemas.js";
 import type { HarnessItem } from "../src/types.js";
 
@@ -339,6 +346,39 @@ describe("normalizeModelGroups — one group per model", () => {
     });
   });
 
+  it("is idempotent: an already RESOLVED ModelGroups comes back as the same object", () => {
+    // A companion may normalize a config it did not build.
+    expect(normalizeModelGroups(GLM)).toBe(GLM);
+    expect(isModelGroups(GLM)).toBe(true);
+    const empty: ModelGroups = { groups: new Map(), byModel: new Map() };
+    expect(normalizeModelGroups(empty)).toBe(empty);
+    expect(isModelGroups(empty)).toBe(true);
+    // …while anything else is still treated as raw config, or as no groups.
+    expect(isModelGroups({ glm: GLM_MEMBERS })).toBe(false);
+    expect(isModelGroups({ groups: new Map(), byModel: [] })).toBe(false);
+    expect(isModelGroups(null)).toBe(false);
+    expect(isModelGroups(undefined)).toBe(false);
+  });
+
+  it("`declared first` is JavaScript property order: an integer-like id enumerates before every other id", () => {
+    // A parsed JSON object lists integer-like keys first, wherever they stand
+    // in the file — so "2" is the earlier declaration, and names the group.
+    // Accepted, never dropped: refusing such an id would silently un-group.
+    const raw = JSON.parse(`{"glm": ["${GLM_53}", "${GLM_54}"], "2": ["${GLM_54}", "${DS}"]}`);
+    const groups = normalizeModelGroups(raw);
+    expect([...groups!.groups.keys()]).toEqual(["2"]);
+    // Its members lead too: "2" is the earlier declaration, glm folds into it.
+    expect(groups!.groups.get("2")).toEqual({
+      members: [GLM_54, DS, GLM_53],
+      merged: ["glm"],
+    });
+    expect(groups!.byModel.get(GLM_53)).toBe("2");
+    // With no overlap the integer-like id is simply a group of its own.
+    const apart = normalizeModelGroups({ glm: [...GLM_MEMBERS], 2: [DS, "kimi/k2.6"] });
+    expect([...apart!.groups.keys()]).toEqual(["2", "glm"]);
+    expect(apart!.groups.get("2")?.merged).toEqual([]);
+  });
+
   it("a merged member is listed once, in the order it was first declared", () => {
     const groups = resolve({ glm: [GLM_53, GLM_54], fast: [DS, GLM_53, GLM_54] });
     expect(groups.groups.get("glm")?.members).toEqual([GLM_53, GLM_54, DS]);
@@ -457,5 +497,52 @@ describe("prompt cost — model groups add no tool parameter", () => {
     const output = JSON.stringify(harnessListTool(stub).outputSchema);
     expect(output).toContain('"groups"');
     expect(JSON.stringify(harnessMutateTool(stub).outputSchema)).not.toContain("groups");
+  });
+});
+
+// The status hint runs the dedupe planner inside a manual command, so the
+// planner's comparator tokenizes each distinct content once (review finding 2).
+describe("memoizedTokenOverlap — the planner's comparator tokenizes each text once", () => {
+  const pairs: Array<[string, string]> = [
+    ["a b c d e f", "a b c d e f"],
+    ["a b c d e f", "a b c d e g"],
+    ["a b c d e f", "a b c d g h"],
+    ["run npm run check", "Run, NPM! run-check"],
+    ["", "a b"],
+    ["a b", ""],
+    ["", ""],
+    ["... ---", "!!!"],
+  ];
+
+  it("scores exactly as tokenOverlap on every pair, however often it is called", () => {
+    const overlap = memoizedTokenOverlap();
+    for (const [a, b] of pairs) {
+      expect(overlap(a, b)).toBe(tokenOverlap(a, b));
+      expect(overlap(b, a)).toBe(tokenOverlap(b, a)); // symmetric, like the original
+      expect(overlap(a, b)).toBe(tokenOverlap(a, b)); // the cached call
+    }
+    // The numbers the dedupe tests rely on.
+    expect(tokenOverlap("a b c d e f", "a b c d e f")).toBe(1);
+    expect(tokenOverlap("a b c d e f", "a b c d e g")).toBeCloseTo(5 / 7, 12);
+    expect(tokenOverlap("a b c d e f", "a b c d g h")).toBeCloseTo(0.5, 12);
+  });
+
+  it("rests on the token set and the set overlap: the old implementation, split in two", () => {
+    const text = "Run, NPM! run-check";
+    expect(tokenize(text)).toEqual(["run", "npm", "run", "check"]);
+    expect(tokenSet(text)).toEqual(new Set(["run", "npm", "check"]));
+    // 0 when either side has no tokens, like the string form.
+    expect(tokenOverlapSets(new Set(), new Set(["a"]))).toBe(0);
+    expect(tokenOverlapSets(new Set(["a"]), new Set())).toBe(0);
+    expect(tokenOverlap("", "")).toBe(0);
+    expect(tokenOverlap("... ---", "!!!")).toBe(0);
+    expect(tokenOverlapSets(new Set(["a", "b"]), new Set(["b", "c"]))).toBeCloseTo(1 / 3, 12);
+  });
+
+  it("two comparators do not share a cache: each pass tokenizes its own state", () => {
+    const first = memoizedTokenOverlap();
+    const second = memoizedTokenOverlap();
+    expect(first).not.toBe(second);
+    expect(first("a b c", "a b d")).toBe(second("a b c", "a b d"));
   });
 });

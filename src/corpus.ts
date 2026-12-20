@@ -32,7 +32,8 @@
 import { createHash } from "node:crypto";
 import { duplicateKey, type ModelGroups } from "./audience.js";
 import { IMPORTANCE_FLOOR, REFINE_ENTRY, STATE_ENTRY } from "./store.js";
-import { DEDUPE_THRESHOLD, durableLayer, tokenOverlap } from "./proposer.js";
+import { DEDUPE_THRESHOLD, durableLayer } from "./proposer.js";
+import { memoizedTokenOverlap } from "./similarity.js";
 import { DEFAULT_REF_BUMP } from "./config.js";
 import { KEEP_DROP_BUMP } from "./types.js";
 import type { AnyEntry, ComponentKind, HarnessItem, HarnessState } from "./types.js";
@@ -320,6 +321,8 @@ function collectDedupePairs(
   // (issue #51, part 2) members of one group pool together, like the planner.
   const poolOf = (i: HarnessItem): string =>
     crossModel === false ? i.ownerModel : duplicateKey(i, modelGroups);
+  // Each content is tokenized once for the whole quadratic pass below.
+  const overlap = memoizedTokenOverlap();
   const candidates = current.items.filter((i) => i.active && !deletedIds.has(i.id));
   for (let i = 0; i < candidates.length; i++) {
     for (let j = i + 1; j < candidates.length; j++) {
@@ -328,7 +331,7 @@ function collectDedupePairs(
       if (a.kind !== b.kind) continue;
       if (poolOf(a) !== poolOf(b)) continue;
       if (durableLayer(a) !== durableLayer(b)) continue;
-      const sim = tokenOverlap(a.content, b.content);
+      const sim = overlap(a.content, b.content);
       if (sim < NOT_DUP_FLOOR || sim >= DEDUPE_THRESHOLD) continue;
       pushPair(
         out,

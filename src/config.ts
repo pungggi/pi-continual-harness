@@ -432,6 +432,13 @@ export function normalizeCrossModel(raw: unknown): NormalizedCrossModel {
  *  listed as a group on the read surfaces. */
 export const MIN_MODEL_GROUP_SIZE = 2;
 
+/** Whether `raw` is an already RESOLVED ModelGroups: the two Maps. The guard
+ *  that makes normalizeModelGroups idempotent, and the shape check a
+ *  companion can use before handing a block on. */
+export function isModelGroups(raw: unknown): raw is ModelGroups {
+  return isPlainObject(raw) && raw.groups instanceof Map && raw.byModel instanceof Map;
+}
+
 /** Resolve `crossModel.modelGroups` (issue #51, part 2) into the ModelGroups
  *  shape the visibility rule reads (audience.ts). Defensive like every block:
  *  nothing here throws and nothing malformed survives.
@@ -442,16 +449,25 @@ export const MIN_MODEL_GROUP_SIZE = 2;
  *    left with too few members is dropped as a whole. Two ids that are equal
  *    after trimming name one group (their members are pooled).
  *  - One group per model: a key listed in two groups joins them, and so on
- *    transitively (a-b, b-c merges all three). The earliest declared id names
+ *    transitively (a-b, b-c merges all three). The group declared first names
  *    the merged group and the others are remembered in `merged`, so the read
- *    surfaces can say what happened. Why merge rather than let the first
- *    group win: every pairing the owner wrote then holds. First-wins, or
- *    dropping the block, would silently ignore a line of the config.
+ *    surfaces can say what happened (session start says it once too). Why
+ *    merge rather than let the first group win: every pairing the owner wrote
+ *    then holds. First-wins, or dropping the block, would silently ignore a
+ *    line of the config.
+ *  - "Declared first" is JavaScript property order, the only order a parsed
+ *    object has: an id that is a plain integer ("2") enumerates BEFORE every
+ *    other id, wherever it stands in the file. Such ids are still accepted
+ *    (refusing them would silently un-group the models); only the NAME of a
+ *    merged group follows that order. onSessionStart reports every merge.
  *  - A non-object, or nothing well-formed left, is `undefined`: no groups.
+ *  - Idempotent: handed an already resolved ModelGroups, it returns it as is,
+ *    so a companion may normalize a config it did not build.
  *
  *  The maps are built here and never mutated afterwards (config is read once
  *  per session and shared by every caller). */
 export function normalizeModelGroups(raw: unknown): ModelGroups | undefined {
+  if (isModelGroups(raw)) return raw;
   if (!isPlainObject(raw)) return undefined;
   // 1. Clean every declared group: id → distinct, non-blank member keys.
   const declared = new Map<string, string[]>();

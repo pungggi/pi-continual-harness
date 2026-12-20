@@ -230,7 +230,7 @@ export const steeringProposer: DeltaProposer = {
 // 0.24.0 — no store → proposer cycle); re-exported here so the public API
 // (dedupe threshold, tokenize/tokenOverlap for companions) is unchanged.
 export { DEDUPE_THRESHOLD, tokenize, tokenOverlap } from "./similarity.js";
-import { DEDUPE_THRESHOLD, tokenOverlap } from "./similarity.js";
+import { DEDUPE_THRESHOLD, memoizedTokenOverlap } from "./similarity.js";
 
 /** Enriched similarity return: a score plus an explicit per-pair abstain.
  *  The shape pinned by the pi-jev consumer contract (a conformal decision
@@ -251,7 +251,9 @@ export interface DedupeOptions {
   /** Merge duplicates into their keeper (one evidence-union update + deletes)
    *  instead of delete-only. */
   merge: boolean;
-  /** Similarity in [0,1]; defaults to tokenOverlap. The seam for the semantic
+  /** Similarity in [0,1]; defaults to tokenOverlap, with each content
+   *  tokenized once per plan (similarity.memoizedTokenOverlap). The seam for
+   *  the semantic
    *  upgrade path (see docs/PLAN-dedupe-merge.md, Research grounding): a
    *  companion package injects cosine similarity over embeddings without
    *  forking planDedupe. May return a SimilarityResult to ABSTAIN per pair
@@ -353,7 +355,9 @@ export function planDedupePairs(
   state: HarnessState,
   opts: DedupeOptions = DEFAULT_DEDUPE,
 ): DedupeGroup[] {
-  const similarity = opts.similarity ?? tokenOverlap;
+  // The default comparator tokenizes each distinct content once: every
+  // candidate below is compared with every keeper of its pool.
+  const similarity = opts.similarity ?? memoizedTokenOverlap();
   // The pool two items must share to be compared (see DedupeOptions.crossModel):
   // shared-across-owners by default, strictly per owner with the switch off,
   // and per effective key under model groups (a group is ONE pool).

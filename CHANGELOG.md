@@ -23,15 +23,17 @@ the git tags (`git tag -l`) and the [GitHub release history](https://github.com/
   - **No migration.** `ownerModel` keeps naming the exact creator and the
     store does not change: the group is a lens over the config. Deleting the
     group restores the exact isolation, and `/tree` and the audit keep saying
-    who wrote an item.
+    who wrote an item. One limit: a dedupe merge run inside the group is a
+    real mutation (one audited entry, `/tree` covers it).
   - **Items from before the group widen at once.** Per-model copies that
     earlier `/harness adopt` runs left behind then render together in every
     member's block. `/refine --proposer dedupe` now merges per group, and
     the new `group-duplicates` hint of `/harness status` points at the
     repeats.
   - **One group per model.** A key listed in two groups merges them
-    transitively. The earliest declared id names the merged group, and
-    `/harness status` lists it with the absorbed ids.
+    transitively. The group declared first names the merged group; session
+    start warns once about the merge, and `/harness status` lists the group
+    with the absorbed ids.
   - **The kill switch wins.** `crossModel.enabled: false` ignores the groups.
 - **Read surfaces name the groups.** `harness_list` returns a member the
   whole group's view and ends its `Tally:` line with a `groups:` segment
@@ -42,14 +44,30 @@ the git tags (`git tag -l`) and the [GitHub release history](https://github.com/
   the active model's group and splits what it is injected into `own` and
   `group`. The `share-backlog` hint counts harnesses instead of models.
 - **`/harness adopt` works per group.** A source inside the adopter's group
-  is refused with the group named, and "already owned" means owned by any
-  member. An adoption can no longer put a second copy into a group. The
-  `/harness share` prompt says that `stays` keeps a lesson inside its group.
-- **Public API.** `effectiveKey`, `groupOf`, `visibilityOf`,
+  is refused with the group named. A verbatim copy any member holds is
+  filtered out before the prompt; the prompt then asks the agent to skip a
+  lesson the group already holds in other words. The `/harness share`
+  prompt says that `stays` keeps a lesson inside its group.
+- **Public API.** `effectiveKey`, `groupOf`, `visibilityOf`, `isModelGroups`,
   `normalizeModelGroups` and `MIN_MODEL_GROUP_SIZE` are exported from the
   package entry. `DedupeOptions` and the corpus and digest options accept
   `modelGroups`. No tool parameter was added: the prompt ceilings stay at
   `harness_mutate` 730 and `harness_list` 130.
+
+### Changed
+
+- **The dedupe planner and the calibration corpus tokenize each item once
+  per pass**, not once per compared pair. Same scores. Why: `/harness
+  status` runs the planner for the `group-duplicates` hint, and a large
+  grouped store would otherwise pay seconds inside a manual command.
+
+### Fixed
+
+- **The outcome loop keys by the configured binding policy**
+  (`virtualBinding`), like injection, status and adopt do. Before, it keyed
+  by the raw selection, so a router session under `"physical"` could cite
+  the `shared` items only. The defect predates this change (0.26.0); the
+  model groups surfaced it.
 
 ## [0.26.0] — 2026-12-20
 

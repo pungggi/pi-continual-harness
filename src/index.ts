@@ -106,6 +106,7 @@ export {
   DEFAULT_ISSUE_PROPOSER,
   DEFAULT_REFINE_NOOP_SKIP,
   MIN_MODEL_GROUP_SIZE,
+  isModelGroups,
   normalizeModelGroups,
 } from "./config.js";
 

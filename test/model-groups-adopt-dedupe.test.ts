@@ -43,7 +43,7 @@ import {
 import { buildStatusReport } from "../src/status.js";
 import { dedupeProposer, registerProposer, type ProposeInput } from "../src/proposer.js";
 import { runRefine } from "../src/refine.js";
-import { registerOutcome } from "../src/outcome.js";
+import { registerOutcome, resetOutcome } from "../src/outcome.js";
 import {
   applyDeltas,
   getState,
@@ -211,7 +211,7 @@ describe("/harness adopt — per effective key (issue #51, part 2)", () => {
     expect(res.msg).not.toContain("model group");
   });
 
-  it("from OUTSIDE the group: content a SIBLING already holds is skipped — the group cannot receive a second copy", async () => {
+  it("from OUTSIDE the group: a VERBATIM copy a sibling holds is filtered — the group cannot receive the same text twice", async () => {
     // Deepseek holds two lessons; glm-5.3 (a sibling of the adopter) already
     // holds the first.
     seed(GLM_53, "shared wording of a lesson");
@@ -229,13 +229,52 @@ describe("/harness adopt — per effective key (issue #51, part 2)", () => {
     expect(prompt).toContain(`1 item(s) up for adoption from ${DS}`);
     expect(prompt).toContain(fresh.content);
     expect(prompt).not.toContain("shared wording of a lesson");
-    // The prompt tells the agent whose items count as "already here".
+    // The prompt tells the agent whose items count as "already here", and
+    // asks for what an exact filter cannot see: the same lesson in other
+    // words (review finding 1).
     expect(prompt).toContain(
-      `- Your harness is the model group "glm" (${GLM_53}, ${GLM_53F}, ${GLM_54}): an item ANY of these models owns is already injected here, so skip it.`,
+      `- Your harness is the model group "glm" (${GLM_53}, ${GLM_53F}, ${GLM_54}): an item ANY of these models owns is already injected here.`,
     );
+    expect(prompt).toContain(
+      "Verbatim copies were filtered out of the list below; still SKIP an item whose LESSON one of these models already holds in other words",
+    );
+    expect(prompt).toContain("harness_list shows this whole harness");
+    expect(prompt).toContain("other overlaps clean up later with `/refine --proposer dedupe`");
     expect(prompt).not.toContain("Skip an item whose content you already own");
     // Nothing was mutated: adopt steers, the agent copies.
     expect(f.entries).toEqual([]);
+  });
+
+  it("a REWORDED copy of a sibling's lesson passes the exact filter and IS offered: the prompt's ask and the dedupe are the guard", async () => {
+    // The limit of decision 5, pinned so it is never claimed away: the
+    // store-level filter compares content, not meaning.
+    seed(GLM_53, "always run npm run check before a push");
+    const reworded = seed(DS, "run npm run check before pushing");
+    const f = setup([], GLM_54);
+    const res = await f.run(`adopt --from ${DS}`);
+    expect(res.msg).toBe(`Steering agent to review for adoption 1 item(s) from ${DS}.`);
+    expect(f.sentMessages[0]).toContain(`[${reworded.id}]`);
+    expect(f.sentMessages[0]).toContain(
+      "still SKIP an item whose LESSON one of these models already holds in other words",
+    );
+  });
+
+  it("--all under a group summarizes against the group, not the active model alone", async () => {
+    seed(DS, "a deepseek lesson");
+    const f = setup([], GLM_54);
+    await f.run(`adopt --from ${DS} --all`);
+    expect(f.sentMessages[0]).toContain(
+      "- Summarize at the end: adopted N item(s), skipped any your group already held.",
+    );
+    expect(f.sentMessages[0]).not.toContain("skipped any you already owned");
+    // …and reads exactly as before for an adopter in no group.
+    const bare = setup([], DS);
+    seed(GLM_53, "a glm lesson");
+    await bare.run(`adopt --from ${GLM_53} --all`);
+    expect(bare.sentMessages[0]).toContain(
+      "- Summarize at the end: adopted N item(s), skipped any you already owned.",
+    );
+    expect(bare.sentMessages[0]).not.toContain("your group");
   });
 
   it("content the adopter ITSELF owns is skipped through the same group-wide rule", async () => {
@@ -328,13 +367,18 @@ describe("buildAdoptPrompt — the group line (pure)", () => {
     expect(buildAdoptPrompt(items, DS)).not.toContain("model group");
   });
 
-  it("with a group it swaps the skip rule for the group-wide one and names the members", () => {
+  it("with a group it replaces the skip rule with the group-wide one and names the members", () => {
     const msg = buildAdoptPrompt(items, DS, { group });
     expect(msg).toContain(
-      `- Your harness is the model group "glm" (${GLM_53}, ${GLM_53F}, ${GLM_54}): an item ANY of these models owns is already injected here, so skip it.`,
+      `- Your harness is the model group "glm" (${GLM_53}, ${GLM_53F}, ${GLM_54}): an item ANY of these models owns is already injected here.`,
+    );
+    // The exact filter ran before the prompt, so the ask is for reworded copies.
+    expect(msg).toContain(
+      "Verbatim copies were filtered out of the list below; still SKIP an item whose LESSON one of these models already holds in other words (harness_list shows this whole harness).",
     );
     expect(msg).toContain("inject under the whole group");
     expect(msg).not.toContain("Skip an item whose content you already own");
+    expect(msg).not.toContain("skipped any your group"); // the plain (non --all) summary stands
     // Everything else is untouched, line for line.
     const plain = buildAdoptPrompt(items, DS).split("\n");
     const grouped = msg.split("\n");
@@ -342,6 +386,21 @@ describe("buildAdoptPrompt — the group line (pure)", () => {
     expect(
       grouped.filter((l) => !l.includes("Skip an item") && !l.includes("model group")),
     ).toEqual(plain.filter((l) => !l.startsWith("- Skip an item")));
+  });
+
+  it("--all under a group swaps the summary line too, and only then", () => {
+    const all = buildAdoptPrompt(items, DS, { all: true, group });
+    expect(all).toContain(
+      "- Summarize at the end: adopted N item(s), skipped any your group already held.",
+    );
+    expect(all).not.toContain("skipped any you already owned");
+    expect(buildAdoptPrompt(items, DS, { all: true })).toContain(
+      "- Summarize at the end: adopted N item(s), skipped any you already owned.",
+    );
+    // Without --all the filter summary is the same line, group or not.
+    expect(buildAdoptPrompt(items, DS, { group })).toContain(
+      "- Summarize at the end: adopted N, skipped M (stays)",
+    );
   });
 });
 
@@ -770,6 +829,8 @@ describe("the improver's and the outcome loop's view follow the group", () => {
       // The live store is the branch's snapshot (what session_start restores).
       reconstruct(branch);
       const f = makeFakePi(branch);
+      // A fresh cursor per run: the first turn_end seeds, the next one scans.
+      resetOutcome();
       registerOutcome(f.pi);
       const ctx = () => ({ ...f.ctx(), model: modelCtx(GLM_54) });
       await f.fire("turn_end", { turnIndex: 0 }, ctx());
@@ -782,6 +843,82 @@ describe("the improver's and the outcome loop's view follow the group", () => {
     expect(await cite()).toEqual([0.55, 0.5, 0.55]); // sibling: injected through the group
     await useConfig({ outcomeImportance: { enabled: true, bump: 0.05 } });
     expect(await cite()).toEqual([0.5, 0.5, 0.55]); // no groups: the sibling's item is not in the prompt
+  });
+
+  it('the key follows virtualBinding like injection does: a router session under "physical" cites what the ROUTED model is injected', async () => {
+    // Pre-existing defect, surfaced by decision 7 (review finding 5): this
+    // loop used to key by the raw selection, so a router session under
+    // "physical" could cite the shared items only, group or not.
+    const router = { provider: "jev", id: "router", api: "pi-virtual" };
+    const cite = async (routed: { provider: string; model: string }): Promise<number[]> => {
+      const asst = (content: string): unknown => ({
+        type: "message",
+        message: { role: "assistant", provider: routed.provider, model: routed.model, content },
+      });
+      const branch: unknown[] = [
+        stateEntry([
+          item({ id: "h_sib", kind: "memory", content: "fact", ownerModel: GLM_53 }),
+          item({ id: "h_foreign", kind: "memory", content: "fact", ownerModel: DS }),
+        ]),
+        asst("seed"),
+      ];
+      reconstruct(branch);
+      const f = makeFakePi(branch);
+      resetOutcome();
+      registerOutcome(f.pi);
+      const ctx = () => ({ ...f.ctx(), model: router });
+      await f.fire("turn_end", { turnIndex: 0 }, ctx());
+      branch.push(asst("citing [h_sib] and [h_foreign]"));
+      await f.fire("turn_end", { turnIndex: 1 }, ctx());
+      const byId = new Map(getState().items.map((i) => [i.id, i.importance]));
+      return ["h_sib", "h_foreign"].map((id) => Number(byId.get(id)!.toFixed(2)));
+    };
+    await useConfig({
+      outcomeImportance: { enabled: true, bump: 0.05 },
+      virtualBinding: "physical",
+      crossModel: { modelGroups: { glm: [...GLM_MEMBERS] } },
+    });
+    // Routed to glm-5.4 (a group member): the sibling's item WAS in that prompt.
+    expect(await cite({ provider: "zai", model: "glm-5.4" })).toEqual([0.55, 0.5]);
+    // Routed to deepseek (outside the group): the sibling's item was NOT in
+    // that prompt; deepseek's own item was, so it is the one that counts.
+    expect(await cite({ provider: "cheapestinference", model: "deepseek-v4.1-flash" })).toEqual([
+      0.5, 0.55,
+    ]);
+  });
+});
+
+// ---- session start ------------------------------------------------------------
+
+describe("session start — a merged group is announced once", () => {
+  it("warns when two declared groups share a model: the group, the absorbed ids, the members", async () => {
+    // Decision 4 is by design, but an overlap is rarely what a typo meant and
+    // it widens injection from the next request on (review finding 8).
+    await resetStore({
+      crossModel: { modelGroups: { glm: [GLM_53, GLM_54], fast: [GLM_54, DS] } },
+    });
+    const f = makeFakePi([]);
+    continualHarness(f.pi);
+    await f.fire("session_start", { reason: "startup" }, f.ctx());
+    expect(f.notifications).toEqual([
+      {
+        msg: `Continual Harness: model group "glm" also covers "fast" (a model is listed in more than one group): ${GLM_53}, ${GLM_54}, ${DS} share one harness. Check crossModel.modelGroups in harness.json if that is not intended.`,
+        level: "warning",
+      },
+    ]);
+  });
+
+  it("is silent for groups that do not overlap, and without groups", async () => {
+    await resetStore(glmConfig());
+    const grouped = makeFakePi([]);
+    continualHarness(grouped.pi);
+    await grouped.fire("session_start", { reason: "startup" }, grouped.ctx());
+    expect(grouped.notifications).toEqual([]);
+    await resetStore();
+    const bare = makeFakePi([]);
+    continualHarness(bare.pi);
+    await bare.fire("session_start", { reason: "startup" }, bare.ctx());
+    expect(bare.notifications).toEqual([]);
   });
 });
 

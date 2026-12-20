@@ -178,14 +178,16 @@ purpose; before that every item was bound to its owner alone.
   - **No migration.** `ownerModel` keeps naming the exact creator and the
     store does not change: the group is a lens over the config. Why: removing
     the group restores the exact isolation, and `/tree` and the audit keep
-    saying who wrote an item.
+    saying who wrote an item. One limit: a dedupe merge run inside the group
+    is a real mutation (one audited entry, `/tree` covers it).
   - **Items from before the group widen at once.** Per-model copies that
     earlier `/harness adopt` runs left behind then render together.
     `/refine --proposer dedupe` merges them per group, and `/harness status`
     points at them with its `group-duplicates` hint.
   - **One group per model.** A model listed in two groups merges them
     transitively. Why: every pairing the config declares then holds. The
-    earliest declared id names the merged group.
+    group declared first names the merged group. Session start warns once
+    about the merge, and `/harness status` lists it with the absorbed ids.
   - **Unchanged.** `shared` items still reach every model, an ungrouped model
     sees its own items and the `shared` ones only, and two groups do not see
     each other's `model` items.
@@ -762,8 +764,11 @@ Three store-level filters run before the batch cap (review #25):
   re-running `/harness adopt` against a source larger than the cap reaches
   NEW items instead of re-selecting the same highest-importance ones forever.
   Under groups the skip reads `already held by group "glm"` in the notify, and
-  the prompt tells the agent that an item any member owns is already injected
-  here. Why: an adoption must not put a second copy into a group.
+  the prompt says that an item any member owns is already injected here. The
+  filter compares content, not meaning: a reworded copy still reaches the
+  prompt, which asks the agent to skip a lesson the group already holds in
+  other words (`harness_list` shows the whole harness). What slips through
+  the agent merges at the next `/refine --proposer dedupe`.
 
 Importance is listed per item at **full precision** (no rounding) — the
 agent copies it verbatim, so an adopted copy keeps its exact ranking

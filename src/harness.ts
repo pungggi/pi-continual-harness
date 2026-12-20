@@ -1004,8 +1004,11 @@ export function selectAdoptSource(items: HarnessItem[]): HarnessItem[] {
  *  exposed to the model, the creates stamp to the ACTIVE model via the normal
  *  create-stamping path. Pure: (items, fromKey, opts) → string.
  *  `opts.group` (issue #51, part 2) is the adopter's model group: the prompt
- *  then says that the adopter's harness is the whole group, so an item ANY
- *  member owns is already injected and must be skipped. */
+ *  then says that the adopter's harness is the whole group. The exact-content
+ *  pre-filter (handleAdopt) has already removed every verbatim copy a member
+ *  holds, so the line asks for what a filter cannot see: a lesson the group
+ *  already holds IN OTHER WORDS. Without that ask the group could still get
+ *  a second, reworded copy of a sibling's lesson. */
 export function buildAdoptPrompt(
   items: HarnessItem[],
   fromKey: string,
@@ -1037,10 +1040,12 @@ export function buildAdoptPrompt(
     "- Never set ownerModel — creates stamp to the active model automatically.",
     '- Copy content VERBATIM and carry over kind, importance (full precision, exactly as listed per item), and durable scope (a project item keeps { "scope": "project" }, stamped to THIS session\'s slug).',
     opts.group
-      ? `- Your harness is the model group "${opts.group.id}" (${opts.group.members.join(", ")}): an item ANY of these models owns is already injected here, so skip it. The copies you create are stamped to the active model and inject under the whole group; other overlaps clean up later with \`/refine --proposer dedupe\`.`
+      ? `- Your harness is the model group "${opts.group.id}" (${opts.group.members.join(", ")}): an item ANY of these models owns is already injected here. Verbatim copies were filtered out of the list below; still SKIP an item whose LESSON one of these models already holds in other words (harness_list shows this whole harness). The copies you create are stamped to the active model and inject under the whole group; other overlaps clean up later with \`/refine --proposer dedupe\`.`
       : "- Skip an item whose content you already own; overlaps clean up later with `/refine --proposer dedupe`.",
     opts.all
-      ? "- Summarize at the end: adopted N item(s), skipped any you already owned."
+      ? opts.group
+        ? "- Summarize at the end: adopted N item(s), skipped any your group already held."
+        : "- Summarize at the end: adopted N item(s), skipped any you already owned."
       : "- Summarize at the end: adopted N, skipped M (stays) — with one short reason per skip.",
     "",
     "Items:",
@@ -1148,15 +1153,17 @@ async function handleAdopt(
   const slug = projectSlug(ctx.cwd);
   const adoptable = unshared.filter((i) => i.scope !== "project" || i.project === slug);
   const foreign = unshared.length - adoptable.length;
-  // Content the adopter's harness already holds (exact match, any active
+  // Content the adopter's harness already holds (EXACT match, any active
   // state) is skipped BEFORE the cap — otherwise a >cap source re-selects the
   // same highest-ranked items forever and the prompt's "skip what you own"
   // never gets past them, stranding the rest of the source (review #25).
   // The harness is the adopter's GROUP when it is in one (issue #51, part 2):
-  // an item ANY member owns is already injected here, so a copy through this
-  // member must be skipped exactly like the adopter's own — otherwise an
-  // adoption could still put a second copy into a group. Orphans (owner "")
-  // are in no group and match nothing here.
+  // a verbatim copy ANY member owns is already injected here, so a copy
+  // through this member must be skipped exactly like the adopter's own.
+  // Orphans (owner "") are in no group and match nothing here. A REWORDED
+  // copy is not this filter's to catch: the prompt asks the agent to skip a
+  // lesson the group already holds in other words, and whatever slips past
+  // the agent merges at the next `/refine --proposer dedupe` (per group).
   const owned = new Set(
     getState()
       .items.filter((i) =>
@@ -1167,12 +1174,10 @@ async function handleAdopt(
       .map((i) => i.content),
   );
   // The group as the prompt names it (id + members); undefined outside a
-  // group. The lookup cannot miss: `byModel` and `groups` are built together
-  // by normalizeModelGroups, and adopterGroup came out of `byModel`.
-  const groupInfo =
-    adopterGroup !== undefined && groups
-      ? { id: adopterGroup, members: groups.groups.get(adopterGroup)!.members }
-      : undefined;
+  // group. Both maps come from ONE normalizeModelGroups call, so a loader-
+  // built block always has the entry; the lookup stays defensive anyway,
+  // because ModelGroups is a public, hand-buildable shape.
+  const groupInfo = adopterGroup === undefined ? undefined : groups?.groups.get(adopterGroup);
   const pool = adoptable.filter((i) => !owned.has(i.content));
   const ownedSkipped = adoptable.length - pool.length;
   const held =
@@ -1200,7 +1205,9 @@ async function handleAdopt(
   pi.sendUserMessage(
     buildAdoptPrompt(items, from, {
       all: rest.includes("--all"),
-      ...(groupInfo ? { group: groupInfo } : {}),
+      ...(adopterGroup !== undefined && groupInfo
+        ? { group: { id: adopterGroup, members: groupInfo.members } }
+        : {}),
     }),
     { deliverAs: "followUp" },
   );

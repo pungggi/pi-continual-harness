@@ -577,15 +577,19 @@ A group of models can share one harness of `model` items. Name the group in
 - **No migration**: `ownerModel` keeps naming the exact creator, and nothing
   in the store or the durable files changes. The group is a lens over the
   config. Why: deleting the group restores the exact isolation, and `/tree`
-  and the audit keep saying who wrote an item.
+  and the audit keep saying who wrote an item. One limit: a dedupe merge you
+  run inside the group is a real mutation. It is one audited entry that
+  `/tree` covers. Remove the group afterwards and the other members no
+  longer have the merged lesson.
 - **Items from before the group widen at once.** Copies that earlier
   `/harness adopt` runs left behind now render together in every member's
   block. Run `/refine --proposer dedupe`: it merges per group, and
   `/harness status` points at the repeats with its `group-duplicates` hint.
 - **One group per model.** A model listed in two groups merges them
-  transitively. Why: every pairing you declared then holds. The earliest id
-  names the merged group, and `/harness status` lists it with the absorbed
-  ids. Blank entries are dropped, and a group needs at least two models.
+  transitively. Why: every pairing you declared then holds. The group
+  declared first names the merged group. Session start warns once, and
+  `/harness status` lists the group with the absorbed ids. Blank entries are
+  dropped, and a group needs at least two models.
 - **The kill switch wins.** With `crossModel.enabled: false` the groups are
   ignored, together with everything else `crossModel` controls.
 - **Keys follow `virtualBinding`.** The group holds binding keys. Under
@@ -604,8 +608,9 @@ How the surfaces follow the groups:
   and the size of its harness. The `Visible to` line names the active model's
   group and splits what it is injected into `own` and `group`.
 - **`/harness adopt`**: a source inside the adopter's group is refused, and
-  "already owned" means owned by any member. An adoption cannot put a second
-  copy into a group.
+  a verbatim copy any member holds is filtered out before the prompt. The
+  prompt then asks the agent to skip a lesson the group already holds in
+  other words, and `/refine --proposer dedupe` merges what slips through.
 - **`/harness share`**: the prompt says that `stays` keeps a lesson inside its
   group.
 

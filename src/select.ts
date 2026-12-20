@@ -15,7 +15,8 @@
 //      active model. That rule lives in ONE place (src/audience.ts,
 //      isVisibleTo — the same predicate the lessons digest and the outcome
 //      loop use): a `shared` item is injected under EVERY model,
-//      a `model` item only under its owner's binding key. With no known model
+//      a `model` item only under its owner's effective key (the model, or
+//      its group under `crossModel.modelGroups`). With no known model
 //      (`ownerKey` undefined) the `shared` items stay candidates; with
 //      `crossModel: false` every item counts as model-bound (the pre-0.26
 //      isolation, restored by one config key).

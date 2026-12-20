@@ -252,7 +252,10 @@ keys — `$schema` included — and a `/harness setup` rewrite preserves it.
     is now the isolation boundary and holds each lesson once. `shared`
     items, models in no group and other groups behave as before. Nothing is
     migrated: `ownerModel` keeps naming the creator, and deleting the group
-    restores the exact isolation. Know four things:
+    restores the exact isolation. One limit: a dedupe merge run inside the
+    group is a real mutation (one audited entry, `/tree` covers it); remove
+    the group afterwards and the other members no longer have the merged
+    lesson. Know four things:
     - **Items from before the group widen at once.** Per-model copies that
       earlier `/harness adopt` runs left behind then render together in
       every member's block. `/refine --proposer dedupe` merges them per
@@ -260,8 +263,10 @@ keys — `$schema` included — and a `/harness setup` rewrite preserves it.
       the repeats.
     - **A model belongs to one group.** A key listed in two groups merges
       them transitively (`a`-`b`, `b`-`c` merges all three). Why: every
-      pairing you declared then holds. The earliest declared id names the
-      merged group, and `/harness status` lists it with the absorbed ids.
+      pairing you declared then holds. The group declared first names the
+      merged group (an id that is a plain integer counts as first, as in
+      every parsed JSON object). Session start warns once about the merge,
+      and `/harness status` lists the group with the absorbed ids.
     - **Validation is defensive.** Blank ids, non-string and blank entries,
       and groups left with fewer than two models are dropped. Nothing ever
       throws.
@@ -269,8 +274,9 @@ keys — `$schema` included — and a `/harness setup` rewrite preserves it.
       router id in the group, under `"physical"` the routed models.
 
     What follows the groups: `/harness adopt` refuses a source inside the
-    adopter's group and treats content any member owns as already owned;
-    `harness_list` shows a member the whole group's view and ends its
+    adopter's group and filters out a verbatim copy any member owns (the
+    prompt then asks the agent to skip a lesson the group holds in other
+    words); `harness_list` shows a member the whole group's view and ends its
     `Tally:` line with a `groups:` segment; `/harness list` and
     `/harness status` name the groups.
 

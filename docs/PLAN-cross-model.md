@@ -172,7 +172,9 @@ taken inside the data model of PR 1.
    own key. A `model` item is injected for, and maintainable from, every
    model whose effective key equals its owner's. Why: deleting the group from
    the config restores the exact isolation, the audit and `/tree` keep
-   naming the creator, and the durable files do not change.
+   naming the creator, and the durable files do not change. One limit: a
+   dedupe merge run inside the group (decision 2 recommends it) is a real
+   mutation, one audited entry that `/tree` covers.
 2. **Items from before the group widen automatically.** A `model` item of a
    member is injected under the whole group as soon as the group is
    configured. Consequence: per-model copies that earlier `/harness adopt`
@@ -183,17 +185,24 @@ taken inside the data model of PR 1.
    An ungrouped model sees its own items and the `shared` ones only. Two
    groups do not see each other's `model` items.
 4. **A model belongs to one group; an overlap merges the groups.** A key
-   listed in two groups joins them transitively, and the earliest declared id
-   names the merged group. Why: every pairing the config declares then holds.
-   First-wins, or dropping the block, would silently ignore a line the owner
-   wrote. Validation is defensive like every block: blank ids, non-string
+   listed in two groups joins them transitively, and the group declared
+   first names the merged group. Why: every pairing the config declares then
+   holds. First-wins, or dropping the block, would silently ignore a line the
+   owner wrote. "Declared first" is JavaScript property order (an id that is
+   a plain integer enumerates before every other id); such ids stay
+   accepted, only the name of a merged group follows that order. Session
+   start warns once about a merge, because an overlap is rarely intended.
+   Validation is defensive like every block: blank ids, non-string
    members and groups with fewer than two members are dropped, and a
-   non-object means no groups at all.
+   non-object means no groups at all. The resolver is idempotent (an already
+   resolved block comes back unchanged).
 5. **`/harness adopt` and dedupe work per effective key.**
    - **Adopt**: a source inside the adopter's group is refused with a message
-     that names the group. "Already owned" means owned by ANY member, so an
-     adoption cannot put a second copy into a group. Copies from outside are
-     stamped to the active model as before.
+     that names the group. "Already owned" means a VERBATIM copy owned by
+     ANY member: it is filtered before the prompt. A reworded copy is the
+     prompt's job (it asks the agent to skip a lesson the group holds in
+     other words) and then the dedupe's. Copies from outside are stamped to
+     the active model as before.
    - **Dedupe**: `model` items pool per effective key, so a group holds one
      copy of a lesson. The calibration corpus uses the same pool.
 6. **`crossModel.enabled: false` ignores groups.** The kill switch stays whole.
