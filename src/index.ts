@@ -46,6 +46,20 @@ export {
   isVisibleTo,
   type VisibilityOptions,
 } from "./audience.js";
+// Model groups (issue #51, Option B; the second PR): the effective binding
+// key behind `crossModel.modelGroups`, and the ONE conversion of a resolved
+// `crossModel` block into the visibility options every surface hands to
+// isVisibleTo. A companion that builds dedupe or visibility options itself
+// resolves the raw config with normalizeModelGroups (below) and reuses these,
+// so it pools and filters exactly like the package does.
+export {
+  effectiveKey,
+  groupOf,
+  visibilityOf,
+  type CrossModelBlock,
+  type ModelGroup,
+  type ModelGroups,
+} from "./audience.js";
 
 // Public extension API: other extensions can register their own delta proposer
 // (see src/proposer.ts) and it becomes selectable via /refine --proposer <name>
@@ -91,6 +105,8 @@ export {
   DEFAULT_CROSS_MODEL,
   DEFAULT_ISSUE_PROPOSER,
   DEFAULT_REFINE_NOOP_SKIP,
+  MIN_MODEL_GROUP_SIZE,
+  normalizeModelGroups,
 } from "./config.js";
 
 // Calibration corpus exporter (pi-reflex contract §4, formerly pi-jev). Re-exported so companion

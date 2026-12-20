@@ -13,7 +13,9 @@
 //  - crossModel (issue #51): items marked `shared` inject under every model and
 //    any model can maintain any item. ON by default; `enabled: false` restores
 //    the pre-0.26 strict per-model isolation. `defaultAudience` picks the
-//    audience of creates that omit it ("model" unless set).
+//    audience of creates that omit it ("model" unless set). `modelGroups`
+//    (the second PR on #51) groups binding keys that share one harness of
+//    `model` items; ignored while the switch is off.
 //
 // Robust by design: missing or malformed file → DEFAULT_CONFIG, never throws.
 // Unknown keys are ignored (e.g. the removed pre-0.9.0 `durableScope`).
@@ -30,6 +32,7 @@ import {
 } from "./store.js";
 import { DEFAULT_INJECTION, normalizeInjection, type NormalizedInjection } from "./select.js";
 import { DEDUPE_THRESHOLD } from "./similarity.js";
+import type { ModelGroup, ModelGroups } from "./audience.js";
 import {
   DEFAULT_PROVENANCE,
   normalizeProvenance,
@@ -127,6 +130,14 @@ export interface NormalizedCrossModel {
   /** Audience of a create whose delta omits `audience`. Default "model":
    *  nothing reaches other models until it is declared general. */
   defaultAudience: Audience;
+  /** Resolved `crossModel.modelGroups` (issue #51, part 2; see
+   *  normalizeModelGroups). Present exactly when the file configures at least
+   *  one group of two or more models: absent means no model is grouped, which
+   *  is the exact pre-groups rule. Never present with `enabled: false` — the
+   *  loader drops the groups there, because the kill switch restores the
+   *  pre-0.26 isolation whole. Optional on the type: direct callers build a
+   *  HarnessConfig by hand. */
+  modelGroups?: ModelGroups | undefined;
 }
 
 export interface HarnessConfig {
@@ -400,13 +411,108 @@ function mergeConfig(over: Partial<HarnessConfig>): HarnessConfig {
 /** Resolve a (possibly partial / malformed) `crossModel` block (issue #51).
  *  Only an explicit boolean `false` disables the feature and only the exact
  *  string "shared" changes the default audience; anything else (a non-object
- *  block, "yes", 1, a future enum value) keeps the shipped defaults. */
+ *  block, "yes", 1, a future enum value) keeps the shipped defaults. The
+ *  model groups (second PR) resolve through normalizeModelGroups, and only
+ *  while the feature is on: with `enabled: false` every model sees its own
+ *  items again, so a group would have nothing to widen. */
 export function normalizeCrossModel(raw: unknown): NormalizedCrossModel {
   if (!isPlainObject(raw)) return DEFAULT_CROSS_MODEL;
+  const enabled = raw.enabled !== false;
+  const modelGroups = enabled ? normalizeModelGroups(raw.modelGroups) : undefined;
   return {
-    enabled: raw.enabled !== false,
+    enabled,
     defaultAudience: raw.defaultAudience === "shared" ? "shared" : "model",
+    ...(modelGroups ? { modelGroups } : {}),
   };
+}
+
+/** The smallest group that means anything: ONE harness shared by at least
+ *  two models. A "group" of fewer members changes nothing (each member
+ *  already saw exactly its own items), so it is dropped instead of being
+ *  listed as a group on the read surfaces. */
+export const MIN_MODEL_GROUP_SIZE = 2;
+
+/** Resolve `crossModel.modelGroups` (issue #51, part 2) into the ModelGroups
+ *  shape the visibility rule reads (audience.ts). Defensive like every block:
+ *  nothing here throws and nothing malformed survives.
+ *
+ *  - Only well-formed groups count: a non-blank id, and an array of at least
+ *    MIN_MODEL_GROUP_SIZE DISTINCT non-blank string keys (trimmed). Blank ids,
+ *    non-array members, non-string and blank entries are dropped; a group
+ *    left with too few members is dropped as a whole. Two ids that are equal
+ *    after trimming name one group (their members are pooled).
+ *  - One group per model: a key listed in two groups joins them, and so on
+ *    transitively (a-b, b-c merges all three). The earliest declared id names
+ *    the merged group and the others are remembered in `merged`, so the read
+ *    surfaces can say what happened. Why merge rather than let the first
+ *    group win: every pairing the owner wrote then holds. First-wins, or
+ *    dropping the block, would silently ignore a line of the config.
+ *  - A non-object, or nothing well-formed left, is `undefined`: no groups.
+ *
+ *  The maps are built here and never mutated afterwards (config is read once
+ *  per session and shared by every caller). */
+export function normalizeModelGroups(raw: unknown): ModelGroups | undefined {
+  if (!isPlainObject(raw)) return undefined;
+  // 1. Clean every declared group: id → distinct, non-blank member keys.
+  const declared = new Map<string, string[]>();
+  for (const [rawId, rawMembers] of Object.entries(raw)) {
+    const id = rawId.trim();
+    if (!id || !Array.isArray(rawMembers)) continue;
+    const members = (declared.get(id) ?? []).concat(
+      rawMembers.flatMap((m) => (typeof m === "string" && m.trim() ? [m.trim()] : [])),
+    );
+    declared.set(id, [...new Set(members)]);
+  }
+  for (const [id, members] of declared) {
+    if (members.length < MIN_MODEL_GROUP_SIZE) declared.delete(id);
+  }
+  if (declared.size === 0) return undefined;
+
+  // 2. One group per model: union the declared groups over shared members.
+  //    `parent` is a tiny union-find over the group ids; its invariant is that
+  //    a component's root is its EARLIEST DECLARED id (a later root is always
+  //    attached under the earlier one), which is what names the merged group.
+  const order = [...declared.keys()];
+  const rank = new Map(order.map((id, n) => [id, n] as const));
+  const parent = new Map(order.map((id) => [id, id] as const));
+  const rootOf = (id: string): string => {
+    let root = id;
+    while (parent.get(root) !== root) root = parent.get(root)!;
+    return root;
+  };
+  // The first declared group each member was seen in.
+  const firstGroupOf = new Map<string, string>();
+  for (const id of order) {
+    for (const member of declared.get(id)!) {
+      const seen = firstGroupOf.get(member);
+      if (seen === undefined) {
+        firstGroupOf.set(member, id);
+        continue;
+      }
+      const a = rootOf(seen);
+      const b = rootOf(id);
+      if (a === b) continue;
+      if (rank.get(a)! <= rank.get(b)!) parent.set(b, a);
+      else parent.set(a, b);
+    }
+  }
+
+  // 3. Collect: each declared group folds into its root's component.
+  const groups = new Map<string, ModelGroup>();
+  const byModel = new Map<string, string>();
+  for (const id of order) {
+    const root = rootOf(id);
+    const group = groups.get(root) ?? { members: [], merged: [] };
+    if (root !== id) group.merged.push(id);
+    for (const member of declared.get(id)!) {
+      if (!group.members.includes(member)) group.members.push(member);
+    }
+    groups.set(root, group);
+  }
+  for (const [id, group] of groups) {
+    for (const member of group.members) byModel.set(member, id);
+  }
+  return { groups, byModel };
 }
 
 /** Resolve a (possibly partial / malformed) `issueProposer` block. Defensive
