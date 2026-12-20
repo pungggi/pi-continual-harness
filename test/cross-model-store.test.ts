@@ -19,6 +19,7 @@ import { loadConfig, resetConfigCache } from "../src/config.js";
 import { onSessionStart } from "../src/lifecycle.js";
 import {
   applyDeltas,
+  decayAndPrune,
   exportDurable,
   getState,
   getVersion,
@@ -428,6 +429,99 @@ describe("store — the mutation audit handed to persist", () => {
     expect(entries[0]!.data).toEqual({ state, version: 1 });
     expect("mutation" in (entries[0]!.data as EntryData)).toBe(false);
     expect(entries[1]!.data).toEqual({ state, version: 2, mutation: { ops: [] } });
+  });
+
+  // Review L3 (issue #51): a persist that throws must not leave the batch
+  // live without the entry that audits it.
+  it("when the session cannot record the entry, nothing of the batch stays live", () => {
+    const a = seed(GLM_53);
+    const b = seed(GLM_53);
+    const before = snapshotState();
+    const version = getVersion();
+    const { pi, entries } = makeFakePi([]);
+    (pi as unknown as { appendEntry: () => unknown }).appendEntry = () => {
+      throw new Error("EACCES: session file is read-only");
+    };
+    expect(() =>
+      applyDeltas(
+        [
+          { op: "update", id: a.id, content: "rewritten" },
+          { op: "delete", id: b.id, reason: "stale" },
+          { op: "create", kind: "memory", content: "new", evidence: "e" },
+        ],
+        makePersist(pi),
+        GLM_54,
+      ),
+    ).toThrow("EACCES: session file is read-only");
+    expect(entries).toHaveLength(0);
+    // No update, no delete, no create survives in memory; same version.
+    expect(getState()).toEqual(before);
+    expect(getVersion()).toBe(version);
+  });
+});
+
+describe("store — an audience-only update keeps updatedAt (review L6)", () => {
+  beforeEach(reset);
+
+  /** One model-bound item whose updatedAt sits far in the past (1_000), so a
+   *  fresh Date.now() can never collide with it. */
+  function aged(): HarnessItem {
+    const item = seed(GLM_53);
+    item.updatedAt = 1_000; // the live object: seed returns the stored item
+    return item;
+  }
+
+  it("an update that switches only the audience keeps the previous stamp, in both directions", () => {
+    const item = aged();
+    applyDeltas([{ op: "update", id: item.id, audience: "shared" }], vi.fn<PersistFn>());
+    expect(getState().items[0]).toMatchObject({ audience: "shared", updatedAt: 1_000 });
+    applyDeltas([{ op: "update", id: item.id, audience: "model" }], vi.fn<PersistFn>());
+    expect(getState().items[0]).toMatchObject({ audience: "model", updatedAt: 1_000 });
+  });
+
+  it("any other change riding on the same delta still stamps now", () => {
+    // Every field that makes an update an EDIT (see applyOne), one per
+    // checked batch: each must still stamp a fresh updatedAt.
+    const edits: Omit<Extract<Delta, { op: "update" }>, "op" | "id" | "audience">[] = [
+      { content: "edited" },
+      { evidence: "new evidence" },
+      { importance: 0.9 },
+      { active: false },
+      { scope: "project", project: "app" },
+      { support: { keeps: 1 } },
+      { check: "npm test" },
+    ];
+    for (const edit of edits) {
+      reset();
+      const item = aged();
+      applyDeltas([{ op: "update", id: item.id, audience: "shared", ...edit }], vi.fn<PersistFn>());
+      expect(getState().items[0]!.audience).toBe("shared");
+      expect(getState().items[0]!.updatedAt, JSON.stringify(edit)).toBeGreaterThan(1_000);
+    }
+    // An update without an audience is unchanged: it always stamps.
+    reset();
+    const item = aged();
+    applyDeltas([{ op: "update", id: item.id, importance: 0.4 }], vi.fn<PersistFn>());
+    expect(getState().items[0]!.updatedAt).toBeGreaterThan(1_000);
+  });
+
+  it("so sharing restarts no decay window: a stale note shared today still decays like the note it was", () => {
+    const DAY = 86_400_000;
+    const stale = seed(GLM_53, { content: "stale note" });
+    stale.updatedAt = Date.now() - 10 * DAY;
+    const fresh = seed(GLM_54, { content: "fresh note" });
+    // The `/harness share --all` batch: audience-only updates, every item.
+    applyDeltas(
+      [stale, fresh].map((i): Delta => ({ op: "update", id: i.id, audience: "shared" })),
+      vi.fn<PersistFn>(),
+    );
+    expect(getState().items.map((i) => i.audience)).toEqual(["shared", "shared"]);
+    // decayAfterDays 7: only the ten-day-old note is old enough to decay.
+    expect(decayAndPrune({ decayAfterDays: 7 }, vi.fn<PersistFn>())).toEqual({
+      pruned: 0,
+      decayed: 1,
+    });
+    expect(getState().items.map((i) => i.importance)).toEqual([0.4, 0.5]);
   });
 });
 

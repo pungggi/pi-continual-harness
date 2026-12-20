@@ -1018,6 +1018,10 @@ describe("/harness share handler (issue #51)", () => {
     applyDeltas([{ op: "update", id: inactive.id, active: false }], () => {});
     const { pi, ctx, notifications, entries } = makeFakePi([]);
     const versionBefore = getVersion();
+    // Age every item first (one hour): seeded and shared within the same
+    // millisecond, a fresh stamp would be indistinguishable from the old one.
+    for (const live of getState().items) live.updatedAt -= 3_600_000;
+    const updatedAtBefore = new Map(getState().items.map((i) => [i.id, i.updatedAt]));
 
     await runHarnessCommand(pi, "share --all", ctx() as unknown as ExtensionCommandContext);
 
@@ -1031,6 +1035,9 @@ describe("/harness share handler (issue #51)", () => {
     // Every model injects them now.
     expect(renderHarnessBlock(DS)).toContain("a lesson");
     expect(renderHarnessBlock(GLM_54)).toContain("project lesson");
+    // Review L6: the switch is not an edit, so NO decay window restarts —
+    // `updatedAt` is untouched on every item, shared or not.
+    for (const live of getState().items) expect(live.updatedAt).toBe(updatedAtBefore.get(live.id));
     // ONE harness-state entry; its mutation ops are all update → shared, in
     // candidate order, with no actor (owner maintenance, like /harness move).
     expect(entries).toHaveLength(1);
@@ -1063,9 +1070,12 @@ describe("/harness share handler (issue #51)", () => {
     expect(after.importance).toBe(a.importance);
   });
 
-  it("a throw reports `/harness share failed: <message>` and persists nothing", async () => {
+  it("a throw reports `/harness share failed: <message>`, persists nothing, and leaves every candidate model-bound in memory", async () => {
     seed(GLM_53, "a lesson");
+    seed(GLM_54, "another lesson");
     const { pi, ctx, notifications, entries } = makeFakePi([]);
+    const versionBefore = getVersion();
+    const before = getState().items.map((i) => ({ ...i }));
     const failing = {
       ...pi,
       appendEntry: () => {
@@ -1075,6 +1085,16 @@ describe("/harness share handler (issue #51)", () => {
     await runHarnessCommand(failing, "share --all", ctx() as unknown as ExtensionCommandContext);
     expect(notifications).toEqual([{ msg: "/harness share failed: disk full", level: "error" }]);
     expect(entries).toHaveLength(0); // the failing persist wrote no entry
+    // Review L3: no share lives on in memory without its entry. State and
+    // version are exactly what they were before the command.
+    expect(getState().items).toEqual(before);
+    expect(getState().items.map((i) => i.audience)).toEqual(["model", "model"]);
+    expect(getVersion()).toBe(versionBefore);
+    // And the command works again once the session can record entries.
+    await runHarnessCommand(pi, "share --all", ctx() as unknown as ExtensionCommandContext);
+    expect(entries).toHaveLength(1);
+    expect(getState().items.map((i) => i.audience)).toEqual(["shared", "shared"]);
+    expect(getVersion()).toBe(versionBefore + 1);
   });
 
   it("empty store → the house-style empty message pointing at /refine; nothing sent", async () => {

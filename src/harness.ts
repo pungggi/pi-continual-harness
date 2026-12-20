@@ -1258,9 +1258,10 @@ async function handleShare(
         makePersist(pi),
       );
     } catch (err) {
-      // A bad delta rolls the whole batch back before applyDeltas rethrows,
-      // so the share lands whole or not at all (the contract /harness move
-      // relies on too).
+      // A bad delta, OR a snapshot the session cannot record, rolls the whole
+      // batch back before applyDeltas rethrows — memory and version included,
+      // not only the tree entry — so the share lands whole or not at all (the
+      // contract /harness move relies on too).
       ctx.ui.notify(`/harness share failed: ${(err as Error).message}`, "error");
       return;
     }

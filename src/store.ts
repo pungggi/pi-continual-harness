@@ -241,6 +241,26 @@ function applyOne(delta: Delta, actorModel?: string, opts?: ApplyOptions): Appli
     if (idx < 0) throw new Error(`update: no item with id ${delta.id}`);
     const before = state.items[idx]!;
     assertOwnsItem("update", delta.id, before, actorModel, opts?.strictOwnership);
+    // `updatedAt` is the DECAY PROXY: decayAfterDays and the trial pass read it
+    // as "when was this item last worth something", which is why
+    // migrateAudience and applyTrialDecay leave it alone. An update that
+    // switches ONLY the audience is not a content edit either — the item says
+    // the same thing to one model or to all of them — so it keeps the
+    // previous stamp. Without this, `/harness share --all` restarted the
+    // decayAfterDays window of every item it shared (review L6). Any other
+    // field on the delta (content, evidence, importance, active, scope,
+    // support, check) still stamps now. ownerModel is deliberately absent
+    // from that list: a reassignment is bookkeeping, like adoptOrphans, which
+    // leaves updatedAt alone too.
+    const audienceOnly =
+      delta.audience !== undefined &&
+      delta.content === undefined &&
+      delta.evidence === undefined &&
+      delta.importance === undefined &&
+      delta.active === undefined &&
+      delta.scope === undefined &&
+      delta.support === undefined &&
+      delta.check === undefined;
     const after: HarnessItem = {
       ...before,
       content: delta.content ?? before.content,
@@ -263,7 +283,7 @@ function applyOne(delta: Delta, actorModel?: string, opts?: ApplyOptions): Appli
           ? { check: undefined }
           : { check: delta.check }
         : { check: before.check }),
-      updatedAt: Date.now(),
+      updatedAt: audienceOnly ? before.updatedAt : Date.now(),
     };
     applyDeltaScope(after, delta);
     // Provenance follows the last CONTENT write: an agent-authored rewrite
@@ -351,7 +371,10 @@ function assertOwnsItem(
 
 /**
  * Apply a batch of deltas. All-or-nothing: if any delta throws, nothing is
- * applied and nothing is persisted. Returns the applied deltas.
+ * applied and nothing is persisted. If the PERSIST itself throws (the session
+ * cannot record the entry), memory and version are put back to their pre-batch
+ * values before the error propagates, so nothing ever lives in the store
+ * without its audited entry. Returns the applied deltas.
  *
  * One batch = one persist = one audited entry: the MutationAudit handed to
  * `persist` names the actor (only when `actorModel` is known) and, per applied
@@ -372,6 +395,7 @@ export function applyDeltas(
   opts?: ApplyOptions,
 ): AppliedDelta[] {
   const snapshotBefore = { items: state.items.map((i) => ({ ...i })) };
+  const versionBefore = version;
   const results: AppliedWithOp[] = [];
   try {
     for (const d of deltas) results.push(applyOne(d, actorModel, opts));
@@ -387,7 +411,19 @@ export function applyDeltas(
     ...(actorModel !== undefined ? { actor: actorModel } : {}),
     ops: results.map((r) => r.op),
   };
-  persist(state, version, audit);
+  try {
+    persist(state, version, audit);
+  } catch (err) {
+    // The snapshot never landed on the branch. Left as it was, the mutation
+    // stayed live with NO audited entry and rode into the next unrelated
+    // snapshot: a change /tree could never undo, because the tree holds no
+    // entry of its own for it (review L3). Roll memory and version back to
+    // what the branch last saw, then let the error surface to the caller —
+    // the batch lands whole (entry included) or not at all.
+    state = snapshotBefore;
+    version = versionBefore;
+    throw err;
+  }
   return results.map((r) => r.applied);
 }
 
