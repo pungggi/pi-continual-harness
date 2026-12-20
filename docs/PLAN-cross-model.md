@@ -1,7 +1,7 @@
 # Plan — cross-model harness items (issue #51)
 
 Plan for [#51](https://github.com/pungggi/pi-continual-harness/issues/51).
-**Locked by the owner on 2026-12-20; implementation in progress.** Format
+**Locked by the owner on 2026-12-20; implemented, PR pending.** Format
 follows [PLAN-dedupe-merge.md](PLAN-dedupe-merge.md). Target release: 0.26.0
 (minor).
 

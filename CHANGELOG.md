@@ -8,6 +8,94 @@ Releases are tag-driven (`vX.Y.Z`) and published by GitHub Actions via npm
 Trusted Publishing. This file begins at 0.7.0; earlier releases are recorded in
 the git tags (`git tag -l`) and the [GitHub release history](https://github.com/pungggi/pi-continual-harness/releases).
 
+## [Unreleased]
+
+### Added
+
+- **Cross-model harness items** (issue #51): every item now carries an
+  *audience* next to its owner. A `shared` item is injected under every
+  model; a `model` item (the default) only under the model that created it.
+  Why: binding every item to the exact model id kept a model's quirks local,
+  but it also kept its general lessons local. The same user re-learned a
+  toolchain fact under every model, a new model id started blank, and the
+  active model could not fix or delete another model's stale note.
+  `ownerModel` stays the exact creator; the audience is one added field, and
+  an absent one reads as `model`, so old snapshots and durable files behave
+  as before.
+- **Open maintenance, audited**: any model can update, deactivate or delete
+  any model's item. The `harness-state` entry written by a mutation batch
+  carries `mutation: { actor, ops: [{ op, id, owner, audience }] }` (before,
+  the acting model was recorded nowhere), and the `harness_mutate` result
+  names the owner of a foreign item it touched:
+  `Cross-model: updated h_a (owner zai/glm-5.3); deleted h_b (owner zai/glm-5.3).`
+  `/tree` to the entry before the batch undoes it.
+- **`crossModel` config block** (documented in `harness.schema.json`):
+  `enabled` (default `true`) and `defaultAudience` (default `"model"`).
+  `enabled: false` restores the pre-0.26 isolation: own items only in
+  injection and in the default `harness_list` view, the two-model ownership
+  error, `audience` ignored at the tool boundary, migration skipped. The
+  default audience stays `model` because nothing should cross models until
+  it is declared general: an unverified note from a cheap model must not
+  steer every other model.
+- **One-time audience migration** at session start: items without an
+  `audience` are stamped `"model"` in ONE audited entry
+  (`mutation.migration: "audience"`, one stamp op per item). No `updatedAt`
+  or provenance change, so decay and trust are untouched. Idempotent,
+  `/tree`-covered, announced once, skipped with `crossModel.enabled: false`,
+  and soft-failing (a warning; retried at the next session start). The entry
+  does not count as a state change for the auto-refine history gate.
+- **`/harness share [--all]`**: the reviewable path for opening model-bound
+  lessons to every model. Without a flag it steers the agent to classify
+  every active model-bound item, all owners (`generalizes` → audience
+  `shared`, `stays` → no delta, duplicates across models → keep one shared
+  copy and delete the rest). `--all` skips the review and shares everything
+  in ONE direct audited batch. `/harness status` suggests it through the new
+  `share-backlog` hint while several models hold notes and nothing is shared.
+- **Audience in the `/refine` prompt**: one rule for creates, so a lesson
+  that holds for every model is declared `shared` instead of staying local.
+- **Audience in the read surfaces**: `harness_list` defaults to the active
+  model's view (shared + own), `model: "*"` lists everything, and an explicit
+  `"provider/id"` gives that model's view. Rows mark `shared` items and a
+  trailing `Tally:` line counts the whole store per owner and audience
+  (`structuredContent.tally`, and `audience` on every output item).
+  `/harness status` reports the audience split, an `Owners:` tally and a
+  `Visible to [key]` line; `/harness list` gains a `shared` chip and
+  `--audience <shared|model>`.
+- **Durable `audience:` sub-line**: written only for `shared` items, so files
+  for stores without shared items stay byte-identical. An absent line imports
+  as `model` (durable wins), so export after `/harness share`.
+- New exports: `AUDIENCE_VALUES`, `type Audience`, `DEFAULT_AUDIENCE`,
+  `audienceOf`, `isVisibleTo`, `type VisibilityOptions`, `duplicateKey`,
+  `type MutationAudit`, `type MutationOp`, `migrateAudience`,
+  `DEFAULT_CROSS_MODEL`, `buildSharePrompt`.
+
+### Changed
+
+- **Injection selects by audience**: an item is a candidate when it is
+  active and visible to the active model (shared, or owned by it). The
+  selection policy and the determinism contract are unchanged; shared and
+  own items compete in one importance order under one budget. Shared items
+  also render under an unknown model key, which ends the blank first request
+  of a router session under `virtualBinding: "physical"`. The lessons digest
+  and the outcome loop follow the same visibility rule.
+- **Dedupe pools follow the audience**: `shared` items are compared across
+  owners, because every model is injected all of them and two near-identical
+  shared notes would repeat in every block. `model` items pool per owner as
+  before, and a shared item and a model item never merge. The calibration
+  corpus export compares `not_dup` candidates in the same pools.
+- **`harness_mutate` declaration cost**: `audience` on create and update
+  raises the pinned ceiling from 670 to 730 tokens (712 measured, +75; 739
+  with Pi's codemode line, was 665). `harness_list` is unchanged at 120
+  (ceiling 130).
+
+### Fixed
+
+- **`npm test` no longer overwrites the developer's real
+  `~/.pi/agent/harness-state.md`.** `/refine --commit` and the turn_end
+  auto-export use the real layer layout when no path is injected;
+  `test/setup.ts` now points `HOME` and `USERPROFILE` at a temp dir for the
+  whole run.
+
 ## [0.25.1] — 2026-12-20
 
 ### Changed

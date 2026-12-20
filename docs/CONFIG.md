@@ -22,6 +22,7 @@ wizard instead of hand-editing — see the
   "checks": { "enabled": false, "timeoutMs": 20000, "maxPerRun": 10 },
   "issueProposer": { "repos": { "pi-schedule": "pungggi/pi-schedule" }, "refineHint": true },
   "classifier": { "model": "typesafe/jev-latest" },
+  "crossModel": { "enabled": true, "defaultAudience": "model" },
   "virtualBinding": "virtual"
 }
 ```
@@ -75,11 +76,15 @@ keys — `$schema` included — and a `/harness setup` rewrite preserves it.
   [Proposers](../README.md#proposers) section.
 - **`dedupe`** — the rule-based dedupe proposer's policy. `threshold` (default
   `0.6`, valid `(0,1]`) is the token-overlap level at which two items sharing
-  the key fields (kind, owner model, durable layer) count as duplicates;
+  the key fields (kind, audience pool, durable layer) count as duplicates;
   `merge` (default `true`) **merges** each duplicate into its keeper — the
   keeper keeps its content verbatim, its `evidence` becomes the line-wise union
   of both, applied as one audited `update` + `delete` pair — while `false`
-  restores the pre-0.10 delete-only behavior. `/refine --proposer dedupe
+  restores the pre-0.10 delete-only behavior. The audience pool (0.26.0):
+  `shared` items count as duplicates across models, because every model is
+  injected all of them; `model` items only per owner; a `shared` and a
+  `model` item never merge, since the keeper's audience would silently change
+  what other models see. `/refine --proposer dedupe
   --threshold 0.75` overrides the threshold for one run. A fourth key,
   `similarity`, is API-only (functions cannot come from `harness.json`):
   companion packages inject a richer comparator whose return may **abstain**
@@ -132,11 +137,11 @@ keys — `$schema` included — and a `/harness setup` rewrite preserves it.
   classifier-confirmed dedupe (see `dedupe` above) and the auto-refine `gate`.
   When unset or unresolvable, every classifier feature degrades to its
   no-classifier behavior.
-- **`virtualBinding`** — how the per-model isolation key treats pi **virtual
+- **`virtualBinding`**: how the model-binding key treats pi **virtual
   models** (router extensions, pi ≥ 0.99). Default `"virtual"`: the key is
-  the selected model's own `provider/id` — a router starts a blank harness.
-  `"physical"`: when the selection is virtual, the key is the *physical*
-  model behind the latest successful response on the branch — notes
+  the selected model's own `provider/id`, so a router starts with only the
+  `shared` items. `"physical"`: when the selection is virtual, the key is the
+  *physical* model behind the latest successful response on the branch. Notes
   accumulated under that physical model keep injecting through the router, and
   switching routed models re-scopes exactly like a manual model switch. Before
   the first response the key is unknown: creates stay orphans and are adopted
@@ -207,6 +212,27 @@ keys — `$schema` included — and a `/harness setup` rewrite preserves it.
     confirmation. There is **no key that turns asking off**. Filing is an
     outward action taken from agent-written notes (data, not instructions), so
     the confirmation is part of the command, not a preference.
+- **`crossModel`**: cross-model harness items (0.26.0; see the README's
+  [Model binding](../README.md#model-binding-per-model-isolation) section).
+  Every item has an **audience**: a `shared` item is injected under every
+  model, a `model` item (the default) only under the model that created it.
+  Any model can update, deactivate or delete any item, and the audited entry
+  records the acting model and the owner.
+  - **`enabled`** (default `true`): `false` restores the pre-0.26 strict
+    per-model isolation. Only a model's own items are injected and returned
+    by the default `harness_list` view, `audience` is ignored at the
+    `harness_mutate` boundary, an update or delete of another model's item is
+    rejected, `/harness share` refuses to run, and the one-time audience
+    migration is skipped.
+  - **`defaultAudience`** (default `"model"`): the audience of a create
+    whose delta omits `audience` (`harness_mutate` and direct-apply proposers
+    alike). Keep `"model"` unless you know why: nothing reaches other
+    models until it is declared general, so an unverified note from a cheap
+    model never steers every other model. `"shared"` injects every new item
+    under every model from the start. The reviewable path from `model` to
+    `shared` is `/harness share`; the `/refine` prompt carries the rule, and
+    `/harness status` suggests `share` while several models hold notes and
+    nothing is shared yet.
 
 > **Removed:** the store-wide `durableScope` config key (deprecated 0.9.0,
 > removed now). Items carry their own scope (`/harness move`), and durable I/O
