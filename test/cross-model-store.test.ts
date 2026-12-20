@@ -502,6 +502,38 @@ describe("audience migration — one audited entry at session start (acceptance 
     expect(getVersion()).toBe(0); // reset by the second reconstruct, never bumped
   });
 
+  it("an imported create carries an explicit audience, so a later session start writes NO migration entry", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pi-ch-xm-import-"));
+    const file = join(dir, "harness-state.md");
+    try {
+      // A durable file of mixed vintage: one bullet without the audience line
+      // (an older install wrote it), one with `audience: shared`.
+      writeFileSync(
+        file,
+        "# Continual Harness State\n\n## Memory facts\n\n" +
+          `- **[h_old]** (importance 0.50) legacy note\n  - evidence: e\n  - model: ${GLM_53}\n` +
+          "- **[h_new]** (importance 0.50) shared note\n  - evidence: e\n  - audience: shared\n",
+      );
+      const fake = makeFakePi([]);
+      const res = await reconstructFromDurable(file, {}, makePersist(fake.pi));
+      expect(res.created).toBe(2);
+      // A line-less bullet imports as "model", stated explicitly.
+      expect(getState().items.map((i) => [i.id, i.audience])).toEqual([
+        ["h_old", "model"],
+        ["h_new", "shared"],
+      ]);
+      // The import entry is the branch a NEW session restores. Nothing is
+      // left to stamp: no second migration entry, only the "restored" line.
+      const next = await start(fake.entries);
+      expect(next.entries).toHaveLength(0);
+      expect(next.notifications.map((n) => n.msg)).toEqual([
+        "Continual Harness: 2 item(s) restored",
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("reconstructing the branch state without audience (the /tree rollback) still behaves as model-bound", async () => {
     const { entries } = await start(legacyBranch());
     const migrated = (entries[0]!.data as EntryData).state.items;
@@ -836,7 +868,10 @@ describe("durable round trip — the audience sub-line", () => {
       expect(res.created).toBe(2);
       const restored = getState().items;
       expect(restored.find((i) => i.id === shared.id)?.audience).toBe("shared");
-      expect("audience" in restored.find((i) => i.id === local.id)!).toBe(false);
+      // A create from a line-less bullet is stamped "model" EXPLICITLY (never
+      // left un-migrated, so the next session start writes no migration entry
+      // for it).
+      expect(restored.find((i) => i.id === local.id)?.audience).toBe("model");
       // Idempotent: re-importing the unchanged file persists nothing.
       const persist = vi.fn<PersistFn>();
       await reconstructFromDurable(file, {}, persist);
@@ -863,32 +898,100 @@ describe("durable round trip — the audience sub-line", () => {
     }
   });
 
-  it("importing a file without the line (or with `audience: model`) turns a live shared item back to model", async () => {
-    const silent = seed(GLM_53, { audience: "shared" });
-    const explicit = seed(GLM_54, { audience: "shared" });
+  it("a file WITHOUT the line keeps the live audience: a shared item stays shared, a repeated import persists nothing", async () => {
+    const shared = seed(GLM_53, { audience: "shared" });
     const { file, done } = durableFile();
     try {
-      // No audience line for one item, an explicit `audience: model` for the other.
+      // No audience line at all: what an older install or pi-reflect writes.
+      writeFileSync(
+        file,
+        durableDoc([{ id: shared.id, content: shared.content, extra: `  - model: ${GLM_53}\n` }]),
+      );
+      // The live item already matches the file: a no-op, and still shared.
+      const persist = vi.fn<PersistFn>();
+      const res = await reconstructFromDurable(file, {}, persist);
+      expect(res.updated).toBe(0);
+      expect(getState().items[0]!.audience).toBe("shared");
+      expect(persist).not.toHaveBeenCalled();
+      // A repeated import of that file persists nothing either.
+      const again = vi.fn<PersistFn>();
+      await reconstructFromDurable(file, {}, again);
+      expect(again).not.toHaveBeenCalled();
+      expect(getState().items[0]!.audience).toBe("shared");
+
+      // Even through a REAL update the audience is not touched: the file
+      // rewrites the content and says nothing about the audience.
       writeFileSync(
         file,
         durableDoc([
-          { id: silent.id, content: silent.content, extra: `  - model: ${GLM_53}\n` },
+          { id: shared.id, content: "rewritten offline", extra: `  - model: ${GLM_53}\n` },
+        ]),
+      );
+      const res2 = await reconstructFromDurable(file, {}, persist);
+      expect(res2.updated).toBe(1);
+      expect(getState().items[0]).toMatchObject({
+        content: "rewritten offline",
+        audience: "shared",
+      });
+      expect(persist).toHaveBeenCalledTimes(1);
+    } finally {
+      done();
+    }
+  });
+
+  it("regression (review M1): a stale durable file never reverts a share", async () => {
+    // autoImport is on and the durable file is current: two model-bound items.
+    const a = seed(GLM_53);
+    const b = seed(GLM_54);
+    const { file, done } = durableFile();
+    try {
+      await exportDurable(file);
+      // `/harness share --all` in the session ...
+      applyDeltas(
+        [a, b].map((i): Delta => ({ op: "update", id: i.id, audience: "shared" })),
+        vi.fn<PersistFn>(),
+      );
+      // ... but the session ends before its turn_end export. The next
+      // session_start sync reads the file as it was: no audience lines.
+      // Before the fix that import silently reverted every share.
+      const persist = vi.fn<PersistFn>();
+      const res = await reconstructFromDurable(file, {}, persist);
+      expect(res.updated).toBe(0);
+      expect(getState().items.map((i) => i.audience)).toEqual(["shared", "shared"]);
+      expect(persist).not.toHaveBeenCalled();
+    } finally {
+      done();
+    }
+  });
+
+  it("an explicit `audience: model` line un-shares (the only way a file does), and `audience: shared` shares", async () => {
+    const shared = seed(GLM_53, { audience: "shared" });
+    const local = seed(GLM_54);
+    const { file, done } = durableFile();
+    try {
+      writeFileSync(
+        file,
+        durableDoc([
           {
-            id: explicit.id,
-            content: explicit.content,
-            extra: `  - model: ${GLM_54}\n  - audience: model\n`,
+            id: shared.id,
+            content: shared.content,
+            extra: `  - model: ${GLM_53}\n  - audience: model\n`,
+          },
+          {
+            id: local.id,
+            content: local.content,
+            extra: `  - model: ${GLM_54}\n  - audience: shared\n`,
           },
         ]),
       );
       const persist = vi.fn<PersistFn>();
       const res = await reconstructFromDurable(file, {}, persist);
       expect(res.updated).toBe(2);
-      for (const live of getState().items) {
-        expect("audience" in live).toBe(false); // the pre-0.26 shape
-        expect(audienceOf(live)).toBe("model");
-      }
+      // Written explicitly, never deleted: both items keep the post-migration
+      // shape whatever their audience.
+      expect(getState().items.map((i) => i.audience)).toEqual(["model", "shared"]);
       expect(persist).toHaveBeenCalledTimes(1);
-      // Idempotent afterwards: the live items (no field) match the file.
+      // Idempotent afterwards: the live items match the file.
       const again = vi.fn<PersistFn>();
       await reconstructFromDurable(file, {}, again);
       expect(again).not.toHaveBeenCalled();
@@ -897,8 +1000,9 @@ describe("durable round trip — the audience sub-line", () => {
     }
   });
 
-  it("a corrupt value is ignored (reads as model); the match is case-insensitive like the other sub-lines", async () => {
+  it("a corrupt value is ignored (no line); the match is case-insensitive like the other sub-lines", async () => {
     const local = seed(GLM_54);
+    const shared = seed(GLM_53, { audience: "shared" });
     const { file, done } = durableFile();
     const body = durableDoc([
       { id: "h_x", content: "bogus", extra: "  - audience: bogus\n" },
@@ -912,8 +1016,9 @@ describe("durable round trip — the audience sub-line", () => {
       expect(byId.get("h_y")?.audience).toBeUndefined();
       expect(byId.get("h_z")?.audience).toBe("shared");
       expect(byId.get("h_m")?.audience).toBe("model");
-      // Importing a corrupt value never widens a live item, and (reading as
-      // "model") it does not even count as a change.
+      // Importing a corrupt value changes NO audience: it parses as no line,
+      // so the live audience stands (a model item stays model, a shared one
+      // shared) and it does not even count as a change.
       writeFileSync(
         file,
         durableDoc([
@@ -922,12 +1027,17 @@ describe("durable round trip — the audience sub-line", () => {
             content: local.content,
             extra: `  - model: ${GLM_54}\n  - audience: bogus\n`,
           },
+          {
+            id: shared.id,
+            content: shared.content,
+            extra: `  - model: ${GLM_53}\n  - audience: everyone\n`,
+          },
         ]),
       );
       const persist = vi.fn<PersistFn>();
       const res = await reconstructFromDurable(file, {}, persist);
       expect(res.updated).toBe(0);
-      expect(getState().items[0]!.audience).toBe("model");
+      expect(getState().items.map((i) => i.audience)).toEqual(["model", "shared"]);
       expect(persist).not.toHaveBeenCalled();
     } finally {
       done();

@@ -726,9 +726,12 @@ function renderDurable(items: HarnessItem[]): string {
       // stay byte-identical to pre-check exports).
       if (i.check) lines.push(`  - check: ${i.check}`);
       if (i.ownerModel) lines.push(`  - model: ${i.ownerModel}`);
-      // Audience: only `shared` items carry the sub-line (an absent line
-      // reads as "model"), so files for stores without shared items stay
-      // byte-identical to pre-0.26 exports.
+      // Audience: only `shared` items carry the sub-line, so files for stores
+      // without shared items stay byte-identical to pre-0.26 exports. Safe
+      // since issue #51's review fix: an absent line no longer un-shares on
+      // import (the live audience stands), so omitting it for model-bound
+      // items loses nothing — not even after `/harness share` and a session
+      // that ends before its export.
       if (audienceOf(i) === "shared") lines.push("  - audience: shared");
       if (i.scope === "project") lines.push(`  - scope: project (${i.project ?? ""})`);
       // Trust marker: only agent-authored items carry the line, so files for
@@ -867,11 +870,14 @@ export async function exportDurableLayers(
 //
 // Merge semantics (predictable, loss-free by default):
 //   - parsed item whose id matches an existing item → UPDATE in place
-//     (durable wins on content/evidence/importance/owner/scope/audience;
+//     (durable wins on content/evidence/importance/owner/scope; on the
+//     audience ONLY when the file carries an explicit `audience:` line — an
+//     item without the line keeps its live audience, see applyImportUpdate;
 //     reactivated; createdAt kept). When nothing actually differs the update
 //     is a NO-OP — no version bump, no persist — so repeated imports (and the
 //     opt-in session_start auto-import) stay idempotent and don't spam the tree.
-//   - parsed item with a new/foreign id → CREATE.
+//   - parsed item with a new/foreign id → CREATE, stamped with the audience
+//     its line names, else "model".
 //   - items in the store but absent from the file → KEPT by default.
 //     Pass { prune: true } to also drop active items whose id is not in the
 //     file (inactive items are always preserved — the durable export never
@@ -904,9 +910,10 @@ export interface ParsedItem {
   content: string;
   evidence: string;
   ownerModel?: string;
-  /** Parsed from an `audience: shared|model` sub-line. Absent = "model"
-   *  (legacy files, a hand-edited file that removed the line, or a value the
-   *  parser does not know). */
+  /** Parsed from an `audience: shared|model` sub-line. Absent when the file
+   *  carries no known line (legacy files, a hand-edited file, a typo): on
+   *  import that means "the file says nothing" — a live item keeps its
+   *  audience, a created one is model-bound. */
   audience?: Audience;
   /** Only set when the file carries an explicit `scope:` sub-line. */
   scope?: "global" | "project";
@@ -1118,11 +1125,16 @@ function matchExisting(p: ParsedItem & ScopeInfo, lookups: MergeLookups): Harnes
 function applyImportUpdate(existing: HarnessItem, p: ParsedItem & ScopeInfo, now: number): boolean {
   const importance = clamp(p.importance);
   const ownerModel = p.ownerModel ?? "";
-  // Durable wins on the audience too. The file writes the line only for
-  // shared items, so "model" and no line are the same audience: a live item
-  // stamped "model" (every create since 0.26) must NOT differ from a file
-  // without the line, or each idempotent re-import would rewrite it.
-  const fileAudience = p.audience === "shared" ? "shared" : "model";
+  // Audience: THE FILE WINS ONLY WHEN IT CARRIES AN EXPLICIT LINE. The export
+  // writes the line for shared items only, so an absent line is not a vote for
+  // "model" — it means "this writer does not know the sub-line". Reading it
+  // as "model" used to un-share silently: with autoImport on, a session that
+  // ended before its turn_end export left a file without the new lines and
+  // the next session_start sync reverted every fresh share; a pi-reflect
+  // rewrite or a 0.25.1 install re-exporting the file did the same (review
+  // M1). So an item without the line keeps its LIVE audience, and only
+  // `audience: shared` / `audience: model` in the file switches it.
+  const fileAudience = p.audience ?? audienceOf(existing);
   // Durable wins; reactivate; keep createdAt. Idempotent imports skip the
   // write (and the persist) when the live item already matches the file.
   const unchanged =
@@ -1148,11 +1160,10 @@ function applyImportUpdate(existing: HarnessItem, p: ParsedItem & ScopeInfo, now
   // (e.g. pi-reflect stripped it) orphans the item so it's adopted by the
   // active model on first contact — matching the documented round-trip.
   existing.ownerModel = ownerModel;
-  // File says shared → the live item is shared; file says model or carries no
-  // line → a live shared item goes back to model-bound (the field is removed,
-  // the pre-0.26 shape). A live item already on "model" is left untouched.
-  if (fileAudience === "shared") existing.audience = "shared";
-  else if (audienceOf(existing) === "shared") delete existing.audience;
+  // Written only from an explicit line, and then explicitly ("shared" or
+  // "model"): the field is never deleted here. Un-sharing from the file is
+  // therefore `audience: model`, never a missing line.
+  if (p.audience !== undefined) existing.audience = p.audience;
   existing.scope = p.scope;
   if (p.scope === "project" && p.project) existing.project = p.project;
   else delete existing.project;
@@ -1187,7 +1198,11 @@ function applyImportCreate(p: ParsedItem & ScopeInfo, now: number, lookups: Merg
     importance: clamp(p.importance),
     active: true,
     ownerModel: p.ownerModel ?? "",
-    ...(p.audience === "shared" ? { audience: "shared" as const } : {}),
+    // Stamped explicitly (the line's value, else "model"): an imported item
+    // must never lack the field, or the next session start would write a
+    // migration entry for it — the one-time migration stays one-time only
+    // while every path that adds items stamps the audience.
+    audience: p.audience ?? DEFAULT_AUDIENCE,
     ...(p.scope === "project" && p.project
       ? { scope: "project" as const, project: p.project }
       : { scope: "global" as const }),
