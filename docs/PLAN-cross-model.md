@@ -1,8 +1,22 @@
 # Plan — cross-model harness items (issue #51)
 
-Decision draft for [#51](https://github.com/pungggi/pi-continual-harness/issues/51).
-Status: **nothing implemented**. Format follows
-[PLAN-dedupe-merge.md](PLAN-dedupe-merge.md). Target release: 0.26.0 (minor).
+Plan for [#51](https://github.com/pungggi/pi-continual-harness/issues/51).
+**Locked by the owner on 2026-12-20; implementation in progress.** Format
+follows [PLAN-dedupe-merge.md](PLAN-dedupe-merge.md). Target release: 0.26.0
+(minor).
+
+## 0. Locked decisions
+
+1. **Default audience for new creates: `model`** (`crossModel.defaultAudience`),
+   with the three mitigations: the `/refine` rule, the status hint and
+   `/harness share`.
+2. **Foreign items: allowed and audited.** Any model can update, deactivate
+   and delete items of any owner; the entry records actor and owner; `/tree`
+   and `crossModel.enabled: false` are the undo. No mandatory owner echo. The
+   two-model error exists only while `crossModel.enabled` is false.
+3. **Prompt budget:** the pinned `harness_mutate` ceiling rises to about 730
+   tokens for the `audience` field. Every other text stays as lean as 0.25.1.
+4. **Scope:** `/harness share` ships in this PR; model groups go to PR 2.
 
 ## 1. Decision: Option C, a per-item audience
 
@@ -20,9 +34,9 @@ Status: **nothing implemented**. Format follows
   so old snapshots and durable files behave as before.
 - **Delta and durable file**: `create.audience?`, `update.audience?`, and an
   `audience: shared` sub-line written only when shared.
-- **New pure `src/audience.ts`**: `isVisibleTo(item, key, groups?)`, the one
-  predicate for injection, `harness_list`, lessons, outcome and status. Held
-  at 100 % coverage.
+- **New pure `src/audience.ts`**: `isVisibleTo(item, key, opts?)`, plus
+  `audienceOf` and `duplicateKey`. The one predicate for injection,
+  `harness_list`, lessons, outcome and status. Held at 100 % coverage.
 
 ## 3. Migration: one audited entry
 
@@ -57,11 +71,11 @@ Status: **nothing implemented**. Format follows
 
 ## 6. Error wording
 
-- **Default**: open maintenance has no ownership rejection.
+- **Decided**: no mandatory owner echo. By default there is no ownership
+  rejection at all.
 - **`crossModel.enabled: false`** brings the 0.25 check back unchanged:
   `update: item <id> is owned by <owner>, not the active model <actor>`. The
   acceptance test pins it there.
-- **Open point**: confirm this reading of "error path for model-bound items".
 
 ## 7. Config and the default for new creates
 
