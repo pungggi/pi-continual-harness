@@ -107,10 +107,12 @@ the classic single-file semantics. Move items between layers with
 transcript, `/tree`-rollback-able).
 
 `import` reconciles the file(s) into the live store: items whose id matches an
-existing entry are updated (offline edits win on content/evidence/importance/
-audience), new entries are created. By default nothing is deleted — `--prune`
-also drops active items whose id is no longer in the file(s) (inactive items
-are always preserved). Point pi-reflect at either layer to refine it offline:
+existing entry are updated (offline edits win on content, evidence,
+importance and owner; an item's audience changes only through an explicit
+`audience:` line), new entries are created. By default nothing is deleted.
+`--prune` also drops active items whose id is no longer in the file(s)
+(inactive items are always preserved). Point pi-reflect at either layer to
+refine it offline:
 
 ```
 /reflect ~/.pi/agent/harness-state.md
@@ -286,7 +288,8 @@ supports it. Four pieces implement this without any extra model calls:
   every model (toolchain, workflow, owner preferences), and leave it out for
   a note about this model's own quirks. Why: creates default to `model`, so
   a general lesson would stay local whenever the improver forgets to
-  declare it.
+  declare it. With `crossModel.enabled: false` the rule is omitted, because
+  the tool would ignore the field.
 - **History gate.** Auto-refine skips a cadenced run when the last
   `refineNoOpSkip` refine runs all produced nothing durable, **bounded to one
   consecutive skip** so later evidence always gets a chance (see
@@ -452,13 +455,17 @@ How the binding is set and respected:
   `mutation: { actor, ops: [{ op, id, owner, audience }] }`, and the tool
   result names whose item was touched:
   `Cross-model: updated h_a (owner zai/glm-5.3); deleted h_b (owner zai/glm-5.3).`
+  A direct-apply proposer batch (for example `/refine --proposer dedupe`)
+  records the same `actor`.
   `/tree` to the entry before the batch undoes it.
 - **`crossModel.enabled: false` is the kill switch.** It restores the pre-0.26
   isolation: a model's own items only, in injection and in the default
   listings; `audience` ignored at the tool boundary; an update or delete of
   another model's item rejected with
   `update: item <id> is owned by <owner>, not the active model <actor>`.
-  The migration below is skipped too.
+  The migration below is skipped too. Nothing is dropped silently: the
+  `/refine` prompt omits its audience rule, and when `harness_mutate` ignores
+  an `audience` you sent, its result says so (nothing is rejected).
 - **One-time migration.** At session start, items without an audience get
   `audience: "model"` in ONE audited `harness-state` entry. Nothing else
   changes: `updatedAt` and provenance are untouched, so decay and trust treat
@@ -477,11 +484,14 @@ How the binding is set and respected:
   rollback covers it.
 - **Durable round-trip preserves owner and audience.** `/harness export` tags
   each item with `model: provider/id`, and a shared item also with
-  `audience: shared`; `/harness import` restores both, and the file wins on
-  both. An item whose tag pi-reflect stripped becomes an orphan and is adopted
-  by the active model. An older file without the `audience:` line resets a
-  shared item to `model`, so run `/harness export` after `/harness share`
-  (or turn on `autoImport`).
+  `audience: shared`; `/harness import` restores both. An item whose tag
+  pi-reflect stripped becomes an orphan and is adopted by the active model.
+- **The file switches the audience only through an explicit line.**
+  `audience: shared` shares an item, `audience: model` un-shares it, and an
+  item without the line keeps its live audience. So an older durable file or
+  a pi-reflect rewrite never un-shares anything. A new item imported without
+  the line is model-bound. Export after `/harness share` so other machines
+  and offline tools see the change.
 - **Carrying owned items across models: `/harness adopt`.** Orphan adoption
   only covers *unowned* items. `/harness adopt --from <provider/id>` is the
   reviewable path for owned ones: it steers the agent to classify the source
@@ -498,8 +508,10 @@ How the binding is set and respected:
   Three store-level filters keep the copy honest (review #25, issue #51).
   Items scoped to a **different project** are skipped: a copy would re-stamp
   them into this session's project, so adopt them from a session in that
-  project instead. `shared` source items are skipped too: every model is
-  injected them already, and a copy would only add a model-bound duplicate.
+  project instead. While cross-model items are on, `shared` source items are
+  skipped too: every model is injected them already, and a copy would only
+  add a model-bound duplicate. With the switch off they are offered, because
+  the adopter is not injected them.
   And content the adopter already owns is skipped **before** the batch cap,
   so re-running against a >20-item source reaches new items instead of
   re-selecting the same top ones. The self-adopt guard compares against the
@@ -518,12 +530,15 @@ How the binding is set and respected:
   copy as the shared item and delete the others (reason
   `superseded by h_xxx (shared)`); at most 20 deltas per call. `--all` skips
   the review: the command then shares every active model-bound item itself,
-  in ONE audited batch (like `/harness move`). Run `/harness export`
-  afterwards unless `autoImport` is on.
+  in ONE audited batch (like `/harness move`). Only the audience changes:
+  `updatedAt` stays, so sharing restarts no decay window. Run `/harness export`
+  afterwards unless `autoImport` is on, so other machines and offline tools
+  see the change.
 
   Why sharing is a deliberate step: creates default to `model`, so nothing
-  reaches other models until it is declared general, and an unverified note
-  from a cheap model never steers every other model.
+  crosses models until the writing model or the owner declares it `shared`.
+  An agent-authored item keeps its `(unverified)` marker wherever it is
+  injected.
 
 Manual commands (`export`, `import`, `move`, `split`, `keep`, `drop`, `prune`,
 `push-mem`, `share`, `status`) operate on the **whole store** by design. They

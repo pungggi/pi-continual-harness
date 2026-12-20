@@ -33,7 +33,12 @@ follows [PLAN-dedupe-merge.md](PLAN-dedupe-merge.md). Target release: 0.26.0
 - **Item**: `HarnessItem.audience?: "shared" | "model"`. Absent means `model`,
   so old snapshots and durable files behave as before.
 - **Delta and durable file**: `create.audience?`, `update.audience?`, and an
-  `audience: shared` sub-line written only when shared.
+  `audience: shared` sub-line written only when shared. On import the file
+  switches the audience only through an explicit line: `audience: shared`
+  shares, `audience: model` un-shares, and an item without the line keeps its
+  live audience. An older durable file or a pi-reflect rewrite therefore
+  never un-shares anything (review fix M1). A new item imported without the
+  line is model-bound, with the field stamped explicitly.
 - **New pure `src/audience.ts`**: `isVisibleTo(item, key, opts?)`, plus
   `audienceOf` and `duplicateKey`. The one predicate for injection,
   `harness_list`, lessons, outcome and status. Held at 100 % coverage.
@@ -86,8 +91,9 @@ follows [PLAN-dedupe-merge.md](PLAN-dedupe-merge.md). Target release: 0.26.0
 - **`enabled`** (default `true`): `false` restores 0.25 isolation fully.
 - **`defaultAudience`** (default `model`): audience of a create that omits the
   field.
-- **Recommendation: `model`.** Nothing leaks until it is declared general, and
-  an unverified note from a cheap model never steers every other model. This
+- **Recommendation: `model`.** Nothing crosses models until the writing model
+  or the owner declares it `shared`, and an agent-authored item keeps its
+  `(unverified)` marker wherever it is injected. This
   matches the package rule that a larger blast radius is opt-in.
 - **Trade-off**: a lesson stays local when the agent forgets `shared` (the
   `/refine` rule and a status hint limit that). A `shared` default fixes split
@@ -104,7 +110,21 @@ Deferred: it also changes `/harness adopt` and the dedupe key.
 
 ## 9. Test plan
 
-New `test/cross-model.test.ts`, all on temp config and durable paths.
+Four new test files, all on temp config and durable paths. The plan named a
+single `test/cross-model.test.ts`; the suite was split by concern.
+
+- **`test/audience.test.ts`**: the pure predicates (`audienceOf`,
+  `isVisibleTo`, `duplicateKey`).
+- **`test/cross-model-store.test.ts`**: stamping, the ownership gate, the
+  mutation audit, the one-time migration at session start, the
+  `harness_mutate` boundary and the durable round trip of the `audience:`
+  sub-line.
+- **`test/cross-model-inject.test.ts`**: the inject acceptance test below.
+- **`test/cross-model-tools.test.ts`**: `harness_list`, `/harness status`,
+  `/harness list`, `/harness share` and the `/refine` and corpus
+  pass-throughs.
+
+Acceptance list:
 
 - **Maintain**: from `zai/glm-5.4`, update, deactivate and delete an item of
   `zai/glm-5.3`: owner unchanged, rollback atomic, `mutation` holds actor and

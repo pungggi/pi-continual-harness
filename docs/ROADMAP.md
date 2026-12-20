@@ -353,14 +353,18 @@ note. Every item now carries an **audience** next to its owner
   acting model was recorded nowhere), and the tool result names the owner of
   a foreign item. `/tree` and the kill switch are the undo.
 - **Default audience `model`** (`crossModel.defaultAudience`). Nothing
-  crosses models until it is declared general, so an unverified note from a
-  cheap model never steers every other model. Three mitigations keep general
+  crosses models until the writing model or the owner declares it `shared`,
+  and an agent-authored item keeps its `(unverified)` marker wherever it is
+  injected. Three mitigations keep general
   lessons from staying local by accident: one audience rule in the `/refine`
   prompt, the `share-backlog` status hint, and `/harness share`.
 - **Kill switch** `crossModel.enabled: false`: the pre-0.26 isolation, whole.
   Own items only in injection and the default listings, the two-model
   ownership error, `audience` stripped at the tool boundary, migration
-  skipped.
+  skipped. Nothing is dropped silently: the `/refine` prompt omits its
+  audience rule, the `harness_mutate` result warns when it ignored an
+  `audience`, and `/harness adopt` offers `shared` source items (the adopter
+  is not injected them then).
 - **One-time migration** at session start: ONE audited entry stamps
   `audience: "model"` on un-migrated items. No `updatedAt` or provenance
   change, so decay and trust are untouched. Idempotent, soft-failing, and not
@@ -378,14 +382,22 @@ note. Every item now carries an **audience** next to its owner
   split, an `Owners:` tally and a `Visible to [key]` line; `/harness list`
   with a `shared` chip and `--audience <shared|model>`; the new
   `/harness share [--all]` (a steered classification, or `--all`: one direct
-  audited batch); the `audience:` durable sub-line; `audience` in the tool
+  audited batch); the `audience:` durable sub-line (the file switches the
+  audience only through an explicit line); `audience` in the tool
   schemas (`harness_mutate` ceiling 670 → 730 tokens).
 - Side fix: `npm test` no longer overwrites the developer's real
   `~/.pi/agent/harness-state.md` (`test/setup.ts` points `HOME` and
   `USERPROFILE` at a temp dir).
 - Public API: `AUDIENCE_VALUES`, `Audience`, `DEFAULT_AUDIENCE`, `audienceOf`,
   `isVisibleTo`, `VisibilityOptions`, `duplicateKey`, `MutationAudit`,
-  `MutationOp`, `migrateAudience`, `DEFAULT_CROSS_MODEL`, `buildSharePrompt`.
+  `MutationOp`, `migrateAudience`, `DEFAULT_CROSS_MODEL`, `buildSharePrompt`,
+  `selectShareCandidates`, `tallyAudience`, `AudienceCount`, `AudienceTally`.
+- Review fixes (independent review before merge): a durable file switches the
+  audience only through an explicit `audience:` line, so an older file never
+  un-shares; a failing persist rolls `applyDeltas` back in memory too; an
+  update that changes only the audience keeps `updatedAt`; a direct-apply
+  proposer batch records its actor; `harness_list`'s `model` parameter says it
+  selects a view (128 tokens, ceiling 130).
 
 **Effort:** ~1400 lines of `src` across 19 files (new `src/audience.ts`) +
 ~3700 lines of tests (four new test files) + docs and `harness.schema.json`.

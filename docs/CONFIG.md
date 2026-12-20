@@ -223,13 +223,21 @@ keys — `$schema` included — and a `/harness setup` rewrite preserves it.
     by the default `harness_list` view, `audience` is ignored at the
     `harness_mutate` boundary, an update or delete of another model's item is
     rejected, `/harness share` refuses to run, and the one-time audience
-    migration is skipped.
+    migration is skipped. Three consequences are easy to miss:
+    - **`/refine` prompt**: it carries no audience rule, because the field
+      would be ignored.
+    - **`harness_mutate`**: an `audience` the model sends anyway is dropped,
+      and the result carries a warning that says so. Nothing is rejected.
+    - **`/harness adopt`**: `shared` source items are offered for adoption.
+      With the switch off the adopter is not injected them, so a copy is the
+      only way it gets them.
   - **`defaultAudience`** (default `"model"`): the audience of a create
     whose delta omits `audience` (`harness_mutate` and direct-apply proposers
-    alike). Keep `"model"` unless you know why: nothing reaches other
-    models until it is declared general, so an unverified note from a cheap
-    model never steers every other model. `"shared"` injects every new item
-    under every model from the start. The reviewable path from `model` to
+    alike). Keep `"model"` unless you know why: nothing crosses models until
+    the writing model or the owner declares it `shared`, and an
+    agent-authored item keeps its `(unverified)` marker wherever it is
+    injected. `"shared"` injects every new item under every model from the
+    start. The reviewable path from `model` to
     `shared` is `/harness share`; the `/refine` prompt carries the rule, and
     `/harness status` suggests `share` while several models hold notes and
     nothing is shared yet.
