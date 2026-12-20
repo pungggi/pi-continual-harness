@@ -196,11 +196,10 @@ function audienceChip(i: HarnessItem): string {
  *  `Tally: anthropic/sonnet (12: 9 shared, 3 model), google/gemini (4: 4 model) — audience: 9 shared, 7 model.`
  *  One owner segment per owner, in ownerTally's format (list.ts): the total,
  *  then the non-zero classes. Computed over the WHOLE store, not the listed
- *  view: the view is what
- *  this model injects, the tally is where the store's knowledge lives — which
- *  models hold it, and how much of it is already shared. An owner the view
- *  hides is exactly the one the agent needs to know about before deciding
- *  what to mark shared. */
+ *  view: the view is what this model injects, the tally is where the store's
+ *  knowledge lives — which models hold it, and how much of it is already
+ *  shared. An owner the view hides is exactly the one the agent needs to know
+ *  about before deciding what to mark shared. */
 function tallyLine(counts: AudienceTally): string {
   const owners = [...counts.owners].map(([key, count]) => ownerTally(key, count));
   return `Tally: ${owners.join(", ")} — audience: ${counts.shared} shared, ${counts.model} model.`;
