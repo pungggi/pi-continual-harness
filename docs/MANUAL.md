@@ -97,8 +97,9 @@ and an **audience**. The audience decides which models the item is injected
 for; the owner records who wrote it and never who may edit it.
 
 - **`model` (the default)** is injected only for the exact model it belongs
-  to. One model's notes never leak into another's context, and a brand-new
-  model id starts with only the shared items.
+  to, or for every model of its owner's group when the owner is in one (see
+  *Model groups* below). One model's notes never leak into another's context,
+  and a brand-new model id starts with only the shared items.
 - **`shared`** is injected under every model, an unknown one included. One
   correction serves them all.
 
@@ -164,6 +165,34 @@ purpose; before that every item was bound to its owner alone.
   opens model-bound items to every model;
   `/harness adopt --from <provider/id> [--all]` copies another model's items
   here. Both are explicit, manual and reviewable (see [§5](#harness)).
+- **Model groups** (the second PR on issue #51). A group of models shares
+  ONE harness of `model` items:
+
+  ```json
+  "crossModel": { "modelGroups": { "glm": ["zai/glm-5.3", "zai/glm-5.3-flash", "zai/glm-5.4"] } }
+  ```
+
+  - **Effective key.** A `model` item owned by a member is injected under, and
+    maintainable from, every member. The group is the isolation boundary, and
+    it holds one copy of each lesson.
+  - **No migration.** `ownerModel` keeps naming the exact creator and the
+    store does not change: the group is a lens over the config. Why: removing
+    the group restores the exact isolation, and `/tree` and the audit keep
+    saying who wrote an item.
+  - **Items from before the group widen at once.** Per-model copies that
+    earlier `/harness adopt` runs left behind then render together.
+    `/refine --proposer dedupe` merges them per group, and `/harness status`
+    points at them with its `group-duplicates` hint.
+  - **One group per model.** A model listed in two groups merges them
+    transitively. Why: every pairing the config declares then holds. The
+    earliest declared id names the merged group.
+  - **Unchanged.** `shared` items still reach every model, an ungrouped model
+    sees its own items and the `shared` ones only, and two groups do not see
+    each other's `model` items.
+  - **The kill switch wins.** With `crossModel.enabled: false` the groups are
+    ignored.
+  - **Keys follow `virtualBinding`.** The group holds binding keys: put the
+    router id in it under `"virtual"`, the routed models under `"physical"`.
 
 Manual commands (`export`/`import`/`keep`/`drop`/`prune`/`push-mem`/`share`/
 `status`) operate on the whole store by design. The audience rule is enforced
@@ -254,7 +283,7 @@ interface HarnessItem {
   importance: number;  // [0,1] fitness; < 0.3 is prune-eligible
   active: boolean;     // injected into the system prompt when true
   ownerModel: string;  // "provider/id": the model that created it ("" = orphan)
-  audience?: Audience; // "shared" = injected for every model; absent or "model" = owner only
+  audience?: Audience; // "shared" = injected for every model; absent or "model" = its owner's key (that model, or its model group)
   scope: "global" | "project"; // which durable LAYER the item exports to (never filters injection)
   project?: string;    // project slug; set iff scope === "project"
   createdAt: number;   // epoch ms
@@ -429,6 +458,23 @@ them by audience. Every owner prints its class breakdown, whatever it holds.
 The `Visible to` line is the active model's **view**, the set `harness_list`
 returns by default: the shared items plus its own.
 
+While [model groups](#model-binding-per-model-isolation) are configured, a
+`Groups:` line follows `Owners:`, and `Visible to` names the active model's
+group:
+
+```text
+Owners: zai/glm-5.3 (4: 1 shared, 3 model), zai/glm-5.4 (14: 14 model), cheapestinference/deepseek-v4.1-flash (3: 3 model).
+Groups: glm (zai/glm-5.3, zai/glm-5.3-flash, zai/glm-5.4) holds 17 model-bound item(s) as one harness.
+Visible to [zai/glm-5.4] in group glm: 18 active (1 shared + 14 own + 3 group) across 3 model(s).
+```
+
+Each group lists its members and how many model-bound items they hold as one
+harness. A group that absorbed other groups, because models were listed in
+more than one of them, says so:
+`(includes "fast": a model is listed in more than one of them)`. In the
+`Visible to` line, `own` counts only the active model's own items and `group`
+the other members'. A model in no group keeps the plain line.
+
 **Impact** is derived on the fly from this session branch's audit trail
 (`harness-state` snapshots + `harness-refinement` entries) by reusing the
 corpus lifecycle classification — no new persisted state, nothing mutated:
@@ -467,8 +513,10 @@ instead of bare zeros. Finally, one rotating **hint** line cross-promotes an
 under-discovered feature that applies right now (classifier gate, outcome
 loop, `push-mem`, `remindRefine`, `split`, `trialDecay`, `share`), never
 the hint shown on the previous call. The `share-backlog` hint suggests
-`/harness share` when two or more models own model-bound items, no active
-item is shared yet, and cross-model items are on. The report builder is pure
+`/harness share` when two or more separate harnesses (models, or model
+groups) own model-bound items, no active item is shared yet, and cross-model
+items are on. The `group-duplicates` hint suggests `/refine --proposer dedupe`
+while two models of one group hold the same lesson. The report builder is pure
 and exported (`buildStatusReport`/`renderStatusReport`, plus the hint library in
 `src/hints.ts`) so companions reuse the same copy source.
 
@@ -541,6 +589,12 @@ an owner tally of exactly the rows it lists:
 ```text
 Harness list: 5 item(s) — scope global + project "my-proj" — audience: 2 shared, 3 model — owners: a/x (3: 1 shared, 2 model), b/y (2: 1 shared, 1 model) (compact; -f for full text).
 ```
+
+While [model groups](#model-binding-per-model-isolation) are configured the
+header ends with a `groups:` segment, on every result:
+` — groups: glm (zai/glm-5.3, zai/glm-5.3-flash, zai/glm-5.4)`. A `-f` row
+names the group of a `model` item right after its owner
+(`model zai/glm-5.3, group glm`). Compact rows are unchanged.
 
 An empty store gets zero-state guidance (first steps), an empty *filter*
 result explains what the store holds instead (kind tallies), and invalid
@@ -684,7 +738,10 @@ empty store, unknown model (the warning lists the models actually present,
 with counts), and adopting from the active model itself — compared against
 the **resolved binding key** (`virtualBinding`-aware: under `physical` a
 router selection adopts as the routed model, so the guard sees the same key
-create-stamping uses) — all warn and do nothing.
+create-stamping uses) — all warn and do nothing. A source that shares a
+[model group](#model-binding-per-model-isolation) with the active model is
+refused the same way: every model-bound item of that source is injected here
+already, and the message names the group.
 
 Three store-level filters run before the batch cap (review #25):
 
@@ -700,9 +757,13 @@ Three store-level filters run before the batch cap (review #25):
   adopt them from a session in that project instead. The notification
   reports the skip count.
 - **Already-owned content is skipped.** An exact-content item owned by the
-  adopter never consumes a cap slot, so re-running `/harness adopt` against
-  a source larger than the cap reaches NEW items instead of re-selecting
-  the same highest-importance ones forever.
+  adopter, or by ANY model of the adopter's [model
+  group](#model-binding-per-model-isolation), never consumes a cap slot, so
+  re-running `/harness adopt` against a source larger than the cap reaches
+  NEW items instead of re-selecting the same highest-importance ones forever.
+  Under groups the skip reads `already held by group "glm"` in the notify, and
+  the prompt tells the agent that an item any member owns is already injected
+  here. Why: an adoption must not put a second copy into a group.
 
 Importance is listed per item at **full precision** (no rounding) — the
 agent copies it verbatim, so an adopted copy keeps its exact ranking
@@ -750,6 +811,9 @@ item:
   `{ "op": "update", "id": "h_xxx", "audience": "shared" }`. The item keeps
   its id, its owner and its content; only the audience changes.
 - **stays**: the lesson is about one model's quirks, so there is no delta.
+  Under [model groups](#model-binding-per-model-isolation) the prompt says
+  that a `model` item already reaches its owner's whole group, lists the
+  groups, and `stays` keeps the lesson inside that group.
 - **duplicates of one lesson across models**: keep one copy as the shared item
   (the higher importance, or better support on a tie) and delete the others,
   with the reason `superseded by h_xxx (shared)`. Sharing every copy would
@@ -1012,7 +1076,9 @@ harness_list({ kind?: ComponentKind, model?: string })
 
 Reads current state. Omit `kind` for everything, or filter by `prompt` |
 `memory` | `skill` | `subagent`. `model` selects a **view**: the `shared`
-items plus the items of one model.
+items plus the items of one model. Under
+[model groups](#model-binding-per-model-isolation) a member's view is its
+whole group's view: the `shared` items plus every member's `model` items.
 
 - **Omitted**: the active model's view, what can be injected this turn.
 - **`"*"`**: every item in the store.
@@ -1035,6 +1101,11 @@ owner and audience, not only the rows above:
 Tally: anthropic/sonnet (12: 9 shared, 3 model), google/gemini (4: 4 model) — audience: 9 shared, 7 model.
 ```
 
+While model groups are configured the `Tally:` line ends with one more
+segment, so a model knows which owners in it share one harness with it:
+` — groups: glm (zai/glm-5.3, zai/glm-5.3-flash, zai/glm-5.4)`. Rows are
+unchanged: a sibling's item still names the model that wrote it.
+
 Always call this before proposing changes so you operate on current state.
 
 **Empty results are diagnostic.** A bare "empty" hid three different
@@ -1054,7 +1125,8 @@ situations behind one opaque line, so the message now says which one it is:
 as before plus `audience`, and an optional `support` object
 (`{ citations?, keeps?, drops?, lastCitedAt? }`) when the item has feedback.
 `tally` counts the whole store:
-`{ owners: { "<owner>": { shared, model } }, shared, model }`.
+`{ owners: { "<owner>": { shared, model } }, shared, model }`, plus `groups`
+(`{ "<group id>": [member keys] }`) only while model groups are configured.
 
 ### `harness_mutate`
 
@@ -1288,7 +1360,7 @@ session start, so a typo can't silently reset every setting.
   "outcomeImportance": { "enabled": false, "bump": 0.03 },
   "classifier":    { "model": "typesafe/jev-latest" },   // opt-in classifier (pi ≥ 0.99)
   "issueProposer": { "repos": { "pi-schedule": "pungggi/pi-schedule" }, "refineHint": true },  // cross-package issue proposer
-  "crossModel": { "enabled": true, "defaultAudience": "model" },  // cross-model items (shared audience)
+  "crossModel": { "enabled": true, "defaultAudience": "model" },  // cross-model items; "modelGroups" adds a shared group harness
   "virtualBinding": "virtual"             // "physical" keys by routed model (pi ≥ 0.99)
 }
 ```
@@ -1330,6 +1402,7 @@ The long-form, key-by-key reference lives in [CONFIG.md](CONFIG.md).
 | `classifier.model` | *(unset)* | `"provider/id"` or bare id | Opt-in **classifier model** (pi ≥ 0.99) from the classifier catalog — e.g. `"typesafe/jev-latest"` or a local llama.cpp classifier. With pi ≥ 1.1.0 the catalog also offers OpenAI's GPT-6 Luna (Decisions API, e.g. `"openai/gpt-6-luna"`, needs `OPENAI_API_KEY`) and the native llama.cpp decision models (Julia-1, Laya, Kev, lev, OpenJev through `/v1/systemone`, llama.cpp ≥ 0.6.0 — listed only as classifiers, ideal as a free local gate). Enables classifier-confirmed dedupe (candidate pairs confirmed by one batched yes/no call; errors fall back to the rule-based plan) and the auto-refine `gate`. Unset/unresolvable → every classifier feature degrades to its no-classifier behavior. |
 | `crossModel.enabled` | `true` | bool | Master switch for **cross-model items** (0.26.0; see [§1 → Model binding](#model-binding-per-model-isolation)). `false` restores the pre-0.26 isolation: only a model's own items are injected and returned by the default `harness_list` view, `audience` is ignored at the `harness_mutate` boundary, an `update`/`delete` of another model's item is rejected with the two-model error, and the audience migration is skipped. Nothing is dropped silently: the `/refine` prompt carries no audience rule, `harness_mutate` warns when it ignored an `audience`, and `/harness adopt` offers `shared` source items. |
 | `crossModel.defaultAudience` | `"model"` | `model` \| `shared` | Audience of a `create` whose delta omits `audience` (`harness_mutate` and direct-apply proposers alike). `"model"` keeps it with the model that wrote it: nothing crosses models until the writing model or the owner declares it `shared`, and an agent-authored item keeps its `(unverified)` marker wherever it is injected. The `"shared"` setting injects every new item under every model from the start. |
+| `crossModel.modelGroups` | *(none)* | group id → model keys | **Model groups**: models that share one harness of `model` items. A `model` item owned by a member is injected under, and maintainable from, every member. A key may be in one group (two groups that share a key merge), each group needs at least two keys, and the block is ignored with `crossModel.enabled: false`. See [§1 → Model binding](#model-binding-per-model-isolation) and [CONFIG.md](CONFIG.md). |
 | `virtualBinding` | `"virtual"` | `virtual` \| `physical` | How the model-binding key treats **virtual models** (routers). `virtual`: key = the selection's own id (pre-0.12 behavior). `physical`: when the selection is virtual, key = the physical model behind the latest successful response on the branch; before the first response the key is unknown (creates orphan, adopted on first contact). |
 | `issueProposer.repos` | *(empty)* | package name → `owner/repo` | **Known targets** for [`/harness propose-issue`](#propose-issue-id), checked first when the agent resolves where to file. Empty → the agent resolves the repository itself (local checkout's git remote, `gh`, npm metadata) and asks you when more than one is plausible. |
 | `issueProposer.refineHint` | `true` | bool | Appends the cross-package section to the `/refine` steering prompt: a finding about a **different package** is an upstream issue, not a local lesson, so the agent offers `propose-issue` instead of storing a fix. `false` restores the pre-0.25.0 prompt byte for byte. Asking before filing is **not** a setting: see [`propose-issue`](#propose-issue-id). |
@@ -1442,7 +1515,10 @@ The pool follows the audience (0.26.0):
 - **`shared` items** are compared across models, because every model is
   injected all of them and two near-identical shared notes would repeat in
   every block.
-- **`model` items** are compared per owner, as before.
+- **`model` items** are compared per owner, as before, or per model group
+  when `crossModel.modelGroups` is configured: every member is injected all
+  of them, so two members' copies merge until the group holds each lesson
+  once.
 - **Never the two together**: a `shared` item and a `model` item do not merge,
   even for the same owner. The keeper's audience would otherwise silently
   change what other models are injected.

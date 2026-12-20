@@ -450,14 +450,15 @@ A third, narrower future extension opened up by Phase 7:
   to resolve is whether to apply it always or only as a tiebreaker within the
   budget (so a high-importance note is never bumped out by a keyword match).
 
-A fourth, opened by Phase 15 (cross-model items):
+A fourth, opened by Phase 15 (cross-model items) and since shipped (the
+second PR on #51; see `crossModel.modelGroups` in the CONFIG reference):
 
 - **Model groups.** `crossModel.modelGroups: { "glm": ["zai/glm-5.3",
   "zai/glm-5.3-flash", "zai/glm-5.4"] }` makes a `model` item inject for its
-  whole group instead of one exact id. No data migration is needed. Deferred
-  to a second PR on issue #51 because it also changes `/harness adopt` and
-  the dedupe key: a group would own its items jointly, so "per owner" has to
-  mean "per group" there too.
+  whole group instead of one exact id. No data migration was needed.
+  `/harness adopt` and the dedupe pool work per group, so a group owns its
+  items jointly and holds each lesson once. Decisions:
+  [PLAN-cross-model.md §11](PLAN-cross-model.md#11-pr-2-model-groups-option-b).
 
 ## Out of scope (compose instead)
 

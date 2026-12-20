@@ -202,17 +202,20 @@ taken inside the data model of PR 1.
    under `"physical"` put the routed models.
 8. **Read surfaces.**
    - **`harness_list`**: the view of a member is the group's view. The
-     `Tally:` line gains one `groups:` segment, and `structuredContent.tally`
-     a `groups` map (id to members). Rows are unchanged.
+     `Tally:` line gains one `groups:` segment, appended last, and
+     `structuredContent.tally` a `groups` map (id to members). Rows are
+     unchanged.
    - **`/harness list`**: the header gains the same `groups:` segment, and `-f`
-     rows name the group.
+     rows name the group of a `model` item (a `shared` item names none).
    - **`/harness status`**: a `Groups:` line (the members, and how many
      model-bound items the group holds as one harness), and the
      `Visible to` line names the group and splits `own` from `group`. The
-     `share-backlog` hint counts harnesses (effective keys), not models.
+     `share-backlog` hint counts harnesses (effective keys), not models, and
+     a `group-duplicates` hint points at lessons a group holds twice.
 9. **No tool parameter is added.** The ceilings stay: `harness_mutate` 730,
    `harness_list` 130. The `harness_list` result grows by the `groups:`
-   segment only while groups are configured.
+   segment only while groups are configured: about 18 tokens for the issue's
+   group, 26 for two groups.
 
 Not changed on purpose:
 

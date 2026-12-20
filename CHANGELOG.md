@@ -8,6 +8,49 @@ Releases are tag-driven (`vX.Y.Z`) and published by GitHub Actions via npm
 Trusted Publishing. This file begins at 0.7.0; earlier releases are recorded in
 the git tags (`git tag -l`) and the [GitHub release history](https://github.com/pungggi/pi-continual-harness/releases).
 
+## [Unreleased]
+
+### Added
+
+- **Model groups** (issue #51, part 2). `crossModel.modelGroups` lets models
+  share one harness of `model` items, for example
+  `{ "glm": ["zai/glm-5.3", "zai/glm-5.3-flash", "zai/glm-5.4"] }`. A `model`
+  item owned by a member is injected under, and maintainable from, every
+  member. Why: binding at the exact id kept a family's quirks local, but it
+  also kept one copy of each lesson per model id. The group is now the
+  isolation boundary and holds each lesson once. `shared` items, models in
+  no group and other groups behave as before.
+  - **No migration.** `ownerModel` keeps naming the exact creator and the
+    store does not change: the group is a lens over the config. Deleting the
+    group restores the exact isolation, and `/tree` and the audit keep saying
+    who wrote an item.
+  - **Items from before the group widen at once.** Per-model copies that
+    earlier `/harness adopt` runs left behind then render together in every
+    member's block. `/refine --proposer dedupe` now merges per group, and
+    the new `group-duplicates` hint of `/harness status` points at the
+    repeats.
+  - **One group per model.** A key listed in two groups merges them
+    transitively. The earliest declared id names the merged group, and
+    `/harness status` lists it with the absorbed ids.
+  - **The kill switch wins.** `crossModel.enabled: false` ignores the groups.
+- **Read surfaces name the groups.** `harness_list` returns a member the
+  whole group's view and ends its `Tally:` line with a `groups:` segment
+  (about 18 tokens for the example group, only while groups are configured).
+  `structuredContent.tally.groups` carries the same data. `/harness list`
+  adds the segment to its header and names an item's group in `-f` rows.
+  `/harness status` gets a `Groups:` line, and its `Visible to` line names
+  the active model's group and splits what it is injected into `own` and
+  `group`. The `share-backlog` hint counts harnesses instead of models.
+- **`/harness adopt` works per group.** A source inside the adopter's group
+  is refused with the group named, and "already owned" means owned by any
+  member. An adoption can no longer put a second copy into a group. The
+  `/harness share` prompt says that `stays` keeps a lesson inside its group.
+- **Public API.** `effectiveKey`, `groupOf`, `visibilityOf`,
+  `normalizeModelGroups` and `MIN_MODEL_GROUP_SIZE` are exported from the
+  package entry. `DedupeOptions` and the corpus and digest options accept
+  `modelGroups`. No tool parameter was added: the prompt ceilings stay at
+  `harness_mutate` 730 and `harness_list` 130.
+
 ## [0.26.0] — 2026-12-20
 
 ### Added
