@@ -148,8 +148,12 @@ export async function handleOutcomeTurnEnd(
   // final outcome. The cursor holds; the next completed turn scans that text
   // together with its own.
   if (turnEndedBadly(event.outcome)) return;
-  const firstFresh = scannedMessages;
-  const fresh = asst.slice(firstFresh);
+  // `firstFreshIndex` is the cursor BEFORE the slice: the index, among ALL
+  // assistant messages, of the turn's FIRST own response (== asst.length −
+  // fresh.length). promptKeysOfTurn reads it as exactly that, which is why
+  // the cursor is advanced only afterwards.
+  const firstFreshIndex = scannedMessages;
+  const fresh = asst.slice(firstFreshIndex);
   scannedMessages = asst.length;
 
   const text = fresh.map((e) => messageText(e.message?.content)).join("\n");
@@ -176,7 +180,7 @@ export async function handleOutcomeTurnEnd(
   // promptKeysOfTurn returns every key its requests ran under. (Before the
   // model groups this loop keyed by the raw selection: a router session
   // under "physical" could then cite the shared items only.)
-  const keys = promptKeysOfTurn(ctx.model, entries, firstFresh, config.virtualBinding);
+  const keys = promptKeysOfTurn(ctx.model, entries, firstFreshIndex, config.virtualBinding);
   const visibility = visibilityOf(config.crossModel);
   const citable = new Set(
     getState()

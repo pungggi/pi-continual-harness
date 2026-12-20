@@ -363,6 +363,12 @@ function applicableHints(
       {
         ...DEFAULT_DEDUPE,
         ...config.dedupe,
+        // The switch rides along EXPLICITLY (the kill switch wins), so the
+        // planner's options match the dedupe proposer's. The groups above
+        // only ever exist while the switch is on, so this is `true` today;
+        // stated anyway, a later change to visibilityOf could not let a
+        // hand-built block pool across models under a disabled feature.
+        crossModel: config.crossModel?.enabled,
         modelGroups: groups,
       },
     ).flatMap((g) => g.absorbed.filter((a) => a.dup.ownerModel !== g.keeper.ownerModel)).length;

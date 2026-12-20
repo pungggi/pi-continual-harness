@@ -962,6 +962,32 @@ describe("the improver's and the outcome loop's view follow the group", () => {
     ]);
   });
 
+  it("promptKeysOfTurn (pure): the argument is the index of the turn's FIRST own response, so its last one is no key (sweep triage, PR #57)", () => {
+    // The handler passes its cursor from BEFORE the slice, which is exactly
+    // asst.length - fresh.length. Read as that index, the turn's own LAST
+    // response is never a key of its own turn.
+    const seed = routed(A, "seed");
+    // One response in the turn, routed to B: the turn's only request ran
+    // under the key in force before it (A). B's key is NOT returned.
+    const one = [seed, routed(B, "citing [h_x]")];
+    const cursor = one.length - one.slice(1).length;
+    expect(cursor).toBe(1);
+    expect(promptKeysOfTurn(ROUTER, one, cursor, "physical")).toEqual(["a/model-a"]);
+    // A A B: both requests of the turn ran under A; B is the last response.
+    expect(
+      promptKeysOfTurn(
+        ROUTER,
+        [seed, routed(A, "1"), routed(A, "2"), routed(B, "3")],
+        1,
+        "physical",
+      ),
+    ).toEqual(["a/model-a"]);
+    // A B B: the second request ran under the first response (B); the last is out.
+    expect(promptKeysOfTurn(ROUTER, [seed, routed(B, "1"), routed(B, "2")], 1, "physical")).toEqual(
+      ["a/model-a", "b/model-b"],
+    );
+  });
+
   it("promptKeysOfTurn (pure): foreign entries and a response that names no model", () => {
     // User messages and custom entries between the responses change nothing …
     expect(

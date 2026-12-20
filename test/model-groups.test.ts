@@ -258,6 +258,23 @@ describe("normalizeModelGroups — validation", () => {
     ).toBeUndefined();
   });
 
+  it("an EMPTY-STRING id is dropped exactly like a blank one (sweep triage, PR #57)", () => {
+    // A parsed JSON object may carry an id that is "" outright. It is no id:
+    // it must not become a group named "", an effective key "group:", or a
+    // segment on any read surface.
+    expect(normalizeModelGroups({ "": [GLM_53, GLM_54] })).toBeUndefined();
+    expect(normalizeModelGroups(JSON.parse('{"": ["a/b", "c/d"]}'))).toBeUndefined();
+    // …while a real group beside it survives, and no member maps to "".
+    const groups = normalizeModelGroups({
+      "": [DS, "kimi/k2.6"],
+      glm: [...GLM_MEMBERS],
+    });
+    expect([...groups!.groups.keys()]).toEqual(["glm"]);
+    expect([...groups!.byModel.values()]).not.toContain("");
+    expect(effectiveKey(DS, groups)).toBe(DS);
+    expect(effectiveKey(GLM_53, groups)).toBe("group:glm");
+  });
+
   it("MIN_MODEL_GROUP_SIZE is two: a group needs two DISTINCT members", () => {
     expect(MIN_MODEL_GROUP_SIZE).toBe(2);
     expect(normalizeModelGroups({ one: [GLM_53] })).toBeUndefined();
