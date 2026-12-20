@@ -83,6 +83,14 @@ export interface CorpusOptions {
    *  is config-aware: keep/drop (±0.1) are checked FIRST, so a configured
    *  bump of exactly 0.1 collides and keep/drop win — documented behavior. */
   citeBump?: number | undefined;
+  /** The `crossModel.enabled` config switch (issue #51; default true). The
+   *  not_dup candidates follow the planner's dedupe POOL, whatever it is:
+   *  ON, `shared` items are compared across owners (audience.ts duplicateKey,
+   *  the same rule the dedupe proposer applies); OFF, strictly per owner, like
+   *  the pre-0.26 planner. A pair the planner would never compare is no
+   *  calibration evidence: a cross-owner shared pair must not become a
+   *  negative with the feature off. */
+  crossModel?: boolean | undefined;
 }
 
 // ---- tuning knobs -----------------------------------------------------------
@@ -265,13 +273,15 @@ function lifecycle(item: HarnessItem, event: LifecycleEvent, importance: number)
  *
  *  `deltas` comes from the audit entry's `appliedDeltas` (0.11.0+). Legacy
  *  entries carry only a numeric count — pass [] there: dup reconstruction is
- *  impossible without delete reasons, but not_dup candidates still emit. */
+ *  impossible without delete reasons, but not_dup candidates still emit.
+ *  `crossModel` selects the not_dup pool (see CorpusOptions). */
 function collectDedupePairs(
   current: HarnessState,
   pre: HarnessState,
   deltas: unknown[],
   seen: Set<string>,
   out: DedupePairRecord[],
+  crossModel: boolean | undefined,
 ): void {
   const currentById = new Map(current.items.map((i) => [i.id, i]));
   const preById = new Map(pre.items.map((i) => [i.id, i]));
@@ -299,14 +309,17 @@ function collectDedupePairs(
   // is the planner's (duplicateKey): `shared` items are compared across
   // owners, `model` items only per owner — so a shared pair with two owners
   // becomes a candidate and its record carries both (calibrating the engine
-  // on cross-owner merges needs those).
+  // on cross-owner merges needs those). With `crossModel: false` the pool is
+  // the owner again, exactly as the planner then sees it.
+  const poolOf = (i: HarnessItem): string =>
+    crossModel === false ? i.ownerModel : duplicateKey(i);
   const candidates = current.items.filter((i) => i.active && !deletedIds.has(i.id));
   for (let i = 0; i < candidates.length; i++) {
     for (let j = i + 1; j < candidates.length; j++) {
       const a = candidates[i]!;
       const b = candidates[j]!;
       if (a.kind !== b.kind) continue;
-      if (duplicateKey(a) !== duplicateKey(b)) continue;
+      if (poolOf(a) !== poolOf(b)) continue;
       if (durableLayer(a) !== durableLayer(b)) continue;
       const sim = tokenOverlap(a.content, b.content);
       if (sim < NOT_DUP_FLOOR || sim >= DEDUPE_THRESHOLD) continue;
@@ -376,7 +389,14 @@ export function buildCorpus(entries: Iterable<unknown>, opts: CorpusOptions = {}
     onRefine: (step) => {
       if (step.proposer !== "dedupe") return;
       if (!step.current) return; // no state seen yet — nothing to compare
-      collectDedupePairs(step.current, step.pre ?? { items: [] }, step.appliedDeltas, seen, pairs);
+      collectDedupePairs(
+        step.current,
+        step.pre ?? { items: [] },
+        step.appliedDeltas,
+        seen,
+        pairs,
+        opts.crossModel,
+      );
     },
   });
   return { pairs, lifecycle };

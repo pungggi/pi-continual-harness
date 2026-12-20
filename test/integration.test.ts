@@ -712,6 +712,7 @@ describe("/harness command", () => {
       "move",
       "split",
       "adopt",
+      "share",
       "push-mem",
       "setup",
       "lessons",
@@ -836,7 +837,7 @@ describe("/harness command", () => {
     ]);
   });
 
-  it("completes list flags, --kind values, and --scope values (issue #31)", async () => {
+  it("completes list flags, --kind values, --scope values, and --audience values (issue #31)", async () => {
     const { pi, commands } = makeFakePi([]);
     continualHarness(pi);
     const complete = async (p: string) => await commands.get("harness")!.getArgumentCompletions!(p);
@@ -845,12 +846,14 @@ describe("/harness command", () => {
       { value: "list -f", label: "-f", description: expect.any(String) },
       { value: "list --kind", label: "--kind", description: expect.any(String) },
       { value: "list --scope", label: "--scope", description: expect.any(String) },
+      { value: "list --audience", label: "--audience", description: expect.any(String) },
     ]);
     // short-flag prefix matches; a used -f is not re-offered
-    expect(await complete("list -")).toHaveLength(3);
+    expect(await complete("list -")).toHaveLength(4);
     expect(await complete("list -f --")).toEqual([
       { value: "list -f --kind", label: "--kind", description: expect.any(String) },
       { value: "list -f --scope", label: "--scope", description: expect.any(String) },
+      { value: "list -f --audience", label: "--audience", description: expect.any(String) },
     ]);
     // --kind completes the four kinds (same menu as push-mem)
     expect(await complete("list --kind m")).toEqual([
@@ -869,6 +872,15 @@ describe("/harness command", () => {
         description: expect.any(String),
       },
     ]);
+    // --audience (issue #51) completes its two values the same way
+    expect(await complete("list --audience ")).toEqual([
+      { value: "list --audience shared", label: "shared", description: expect.any(String) },
+      { value: "list --audience model", label: "model", description: expect.any(String) },
+    ]);
+    expect(await complete("list --audience sh")).toEqual([
+      { value: "list --audience shared", label: "shared", description: expect.any(String) },
+    ]);
+    expect(await complete("list --audience bogus")).toBeNull();
   });
 
   it("completes keep/drop with active item ids and content previews", async () => {
@@ -1361,7 +1373,9 @@ describe("/harness command", () => {
     await commands.get("harness")!.handler("status", ctx());
     const msg = notifications.find((n) => n.msg.startsWith("Harness:"))!.msg;
     expect(msg).toContain("1 active / 1 total");
-    expect(msg).toContain("1 active for [test/main] across 1 model(s)");
+    // Issue #51: what the active model is INJECTED, as its own line.
+    expect(msg).toContain("Visible to [test/main]: 1 active (0 shared + 1 own) across 1 model(s).");
+    expect(msg).not.toMatch(/\d+ active for \[/); // the pre-0.26 sentence is gone
     expect(msg).toContain("Impact: 2 refine run(s) (1 manual, 1 auto)");
     expect(msg).toContain("kept 1, cited 0, dropped 0, pruned 0, deleted 0, merged 1");
     expect(msg).toContain("For [test/main]: created 1, updated 0, kept 1"); // a counts via the implicit empty baseline
@@ -1423,7 +1437,9 @@ describe("/harness command", () => {
       await commands.get("harness")!.handler("status", virtualCtx());
       const msg = notifications.find((n) => n.msg.startsWith("Harness:"))!.msg;
       // NOT the router id: items are owned by the routed physical model
-      expect(msg).toContain("1 active for [anthropic/claude-x] across 1 model(s)");
+      expect(msg).toContain(
+        "Visible to [anthropic/claude-x]: 1 active (0 shared + 1 own) across 1 model(s).",
+      );
       expect(msg).toContain("For [anthropic/claude-x]: created 1");
     } finally {
       rmSync(dir, { recursive: true, force: true });

@@ -11,13 +11,20 @@
 // buildStatusReport is PURE: state + branch entries + options in, report out.
 // handleStatus (harness.ts) stays thin glue: config load, the durable-layer
 // stat() I/O, hint selection, one ctx.ui.notify.
+//
+// Audience (issue #51): the report tallies active items by audience, in
+// total and per owner, and annotates the active model with what it is
+// INJECTED (visible), not merely what it owns — the same isVisibleTo rule as
+// injection, harness_list and the lessons digest.
 
 import { classifyTransition, parseDedupeDelete, walkAuditTrail } from "./corpus.js";
-import { DEFAULT_REF_BUMP, type HarnessConfig } from "./config.js";
+import { audienceOf, isVisibleTo } from "./audience.js";
+import { DEFAULT_CROSS_MODEL, DEFAULT_REF_BUMP, type HarnessConfig } from "./config.js";
 import { isOnTrial } from "./decay.js";
 import { autoRunnable } from "./checks.js";
 import type { InjectionStats } from "./inject.js";
 import type { StatusHint } from "./hints.js";
+import { ownerTally, tallyAudience, type AudienceCount } from "./list.js";
 import type { ComponentKind, HarnessState } from "./types.js";
 
 /** Impact of the audit trail. Lifecycle counters come from consecutive
@@ -163,8 +170,9 @@ function aggregateImpact(
 export interface StatusOptions {
   /** Active model key ("provider/id"); undefined when no model is known. */
   modelKey?: string;
-  /** Resolved harness config — drives the citation-bump classification and
-   *  the contextual hints (classifier, outcomeImportance, remindRefine). */
+  /** Resolved harness config — drives the citation-bump classification, the
+   *  contextual hints (classifier, outcomeImportance, remindRefine,
+   *  crossModel) and the cross-model switch behind `model.visible`. */
   config: HarnessConfig;
   /** Session injection stats (inject.ts); undefined before the first render. */
   injection?: InjectionStats;
@@ -177,8 +185,28 @@ export interface StatusReport {
   perKind: Record<ComponentKind, number>;
   scopeGlobal: number;
   scopeProject: number;
-  /** Active-model annotation: this model's active count + distinct owners. */
-  model: { mine: number; models: number; key?: string };
+  /** Active items by audience (issue #51): how much of the store injects
+   *  under every model and how much stays with its owner. Counted by the
+   *  stored audience, whatever `crossModel.enabled` is — with the feature
+   *  off this is what WOULD be shared again once it is re-enabled. */
+  audience: AudienceCount;
+  /** Active items by audience per owner (issue #51), total desc then key asc
+   *  (deterministic, no locale). An orphan owner's key is "(orphan)". */
+  owners: Array<AudienceCount & { key: string }>;
+  /** Active-model annotation: what the model is INJECTED and how many
+   *  distinct owners hold the store. */
+  model: {
+    /** Active items visible to the model (shared + its own), under the
+     *  `crossModel.enabled` switch. Without a model key: every active item. */
+    visible: number;
+    /** The shared share of `visible`. */
+    shared: number;
+    /** `visible − shared`: the model's own model-bound items. */
+    own: number;
+    /** Distinct owners of active items (orphans excluded). */
+    models: number;
+    key?: string;
+  };
   /** Whole-store audit-trail impact (band 1). */
   impact: ImpactCounts;
   /** Events and direct-apply ops attributed to the active model's items,
@@ -262,6 +290,23 @@ function applicableHints(
       text: "`/harness split` classifies items global vs project in one audited batch",
     });
   }
+  // Cross-model items (issue #51): knowledge is SPLIT when several models
+  // hold model-bound lessons and nothing is shared yet — the very situation
+  // the feature exists for, and invisible in the counts above (each model's
+  // harness looks complete on its own). `/harness share` is the reviewable
+  // way out. Orphans are left out of both numbers: they belong to no model
+  // until adopted. Silent once anything is shared (the habit is established)
+  // and whenever the feature is off (there is nothing to share then).
+  if (config.crossModel?.enabled !== false) {
+    const bound = active.filter((i) => audienceOf(i) === "model" && i.ownerModel);
+    const models = new Set(bound.map((i) => i.ownerModel)).size;
+    if (models >= 2 && !active.some((i) => audienceOf(i) === "shared")) {
+      hints.push({
+        id: "share-backlog",
+        text: `${bound.length} model-bound item(s) from ${models} model(s) and nothing shared yet: \`/harness share\` marks the model-agnostic ones shared so every model injects them`,
+      });
+    }
+  }
   // On-trial items exist but the automatic pass is off → they only ever leave
   // via manual pruning. The unverified share is the "self-grown state" budget
   // the trial-decay loop exists to bound.
@@ -310,10 +355,25 @@ export function buildStatusReport(
   for (const i of active) perKind[i.kind] += 1;
   const scopeProject = active.filter((i) => i.scope === "project").length;
   const withCheck = active.filter((i) => i.check);
-  const owners = [...new Set(active.map((i) => i.ownerModel).filter(Boolean))];
-  const mine = opts.modelKey
-    ? active.filter((i) => i.ownerModel === opts.modelKey).length
-    : active.length;
+  const ownerKeys = [...new Set(active.map((i) => i.ownerModel).filter(Boolean))];
+  // What the active model is INJECTED (issue #51): the shared items plus its
+  // own, through the one audience rule and under the config's cross-model
+  // switch — never a bare owner equality, or the status would disagree with
+  // the block the next request actually carries. No model key → all active.
+  const crossModel = opts.config.crossModel?.enabled ?? DEFAULT_CROSS_MODEL.enabled;
+  const visible = opts.modelKey
+    ? active.filter((i) => isVisibleTo(i, opts.modelKey, { crossModel }))
+    : active;
+  const sharedVisible = visible.filter((i) => audienceOf(i) === "shared").length;
+  // Audience band: the whole active store by class, and per owner (total
+  // desc, then key asc — a plain comparison, deterministic across locales).
+  const audience = tallyAudience(active);
+  const owners = [...audience.owners]
+    .map(([key, count]) => ({ key: key || "(orphan)", shared: count.shared, model: count.model }))
+    .sort(
+      (a, b) =>
+        b.shared + b.model - (a.shared + a.model) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0),
+    );
 
   const citeBump = opts.config.outcomeImportance?.bump ?? DEFAULT_REF_BUMP;
   const { whole, byOwner } = aggregateImpact(branchEntries, citeBump);
@@ -324,7 +384,15 @@ export function buildStatusReport(
     perKind,
     scopeGlobal: active.length - scopeProject,
     scopeProject,
-    model: { mine, models: owners.length, ...(opts.modelKey ? { key: opts.modelKey } : {}) },
+    audience: { shared: audience.shared, model: audience.model },
+    owners,
+    model: {
+      visible: visible.length,
+      shared: sharedVisible,
+      own: visible.length - sharedVisible,
+      models: ownerKeys.length,
+      ...(opts.modelKey ? { key: opts.modelKey } : {}),
+    },
     impact: whole,
     ...(opts.modelKey ? { modelImpact: byOwner.get(opts.modelKey) ?? emptyImpact() } : {}),
     ...(opts.injection ? { injection: opts.injection } : {}),
@@ -375,11 +443,23 @@ export function renderStatusReport(
   lines.push(
     `Harness: ${r.active} active / ${r.total} total — ` +
       `prompt ${r.perKind.prompt}, memory ${r.perKind.memory}, skill ${r.perKind.skill}, subagent ${r.perKind.subagent}` +
-      ` — scope ${r.scopeGlobal} global / ${r.scopeProject} project.` +
-      (r.model.key
-        ? ` ${r.model.mine} active for [${r.model.key}] across ${r.model.models} model(s).`
-        : ""),
+      ` — scope ${r.scopeGlobal} global / ${r.scopeProject} project` +
+      ` — audience ${r.audience.shared} shared / ${r.audience.model} model.`,
   );
+  // Per-owner tally (issue #51): which models hold the store, and how much
+  // of each holding is shared. An owner with nothing shared prints the bare
+  // total ("model" is the default class).
+  if (r.owners.length > 0) {
+    lines.push(
+      `Owners: ${r.owners.map((o) => ownerTally(o.key, o, { bareModel: true })).join(", ")}.`,
+    );
+  }
+  // What the active model is INJECTED — not just what it owns (issue #51).
+  if (r.model.key) {
+    lines.push(
+      `Visible to [${r.model.key}]: ${r.model.visible} active (${r.model.shared} shared + ${r.model.own} own) across ${r.model.models} model(s).`,
+    );
+  }
   if (r.zeroState) lines.push(...r.zeroState);
   // Band 1 — impact (derived from the audit trail; nothing persisted).
   const runs = [r.impact.manualRuns + r.impact.autoRuns, r.impact.manualRuns, r.impact.autoRuns];
