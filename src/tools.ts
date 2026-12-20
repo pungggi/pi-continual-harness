@@ -24,8 +24,21 @@ import {
 } from "./schemas.js";
 import { applyDeltas, getActiveModelKey, getState, listItems, makePersist } from "./store.js";
 import type { PersistFn } from "./store.js";
-import { audienceOf, isVisibleTo, type VisibilityOptions } from "./audience.js";
-import { ownerTally, supportSummary, tally, tallyAudience, type AudienceTally } from "./list.js";
+import {
+  audienceOf,
+  isVisibleTo,
+  visibilityOf,
+  type ModelGroups,
+  type VisibilityOptions,
+} from "./audience.js";
+import {
+  groupsSegment,
+  ownerTally,
+  supportSummary,
+  tally,
+  tallyAudience,
+  type AudienceTally,
+} from "./list.js";
 import { DEFAULT_CROSS_MODEL, loadConfig } from "./config.js";
 import type {
   AppliedDelta,
@@ -192,17 +205,29 @@ function audienceChip(i: HarnessItem): string {
   return audienceOf(i) === "shared" ? "shared, " : "";
 }
 
+/** `structuredContent.tally.groups` (issue #51, part 2): group id → member
+ *  keys, the `groups:` segment as data. Emitted ONLY while model groups are
+ *  configured (like `crossModel.modelGroups` itself), so a result without
+ *  groups keeps its exact pre-groups shape. */
+function groupsTally(groups: ModelGroups): Record<string, string[]> {
+  return Object.fromEntries([...groups.groups].map(([id, g]) => [id, g.members]));
+}
+
 /** The trailing `Tally:` line of a non-empty harness_list result (issue #51):
- *  `Tally: anthropic/sonnet (12: 9 shared, 3 model), google/gemini (4: 4 model) — audience: 9 shared, 7 model.`
+ *  `Tally: anthropic/sonnet (12: 9 shared, 3 model), google/gemini (4: 4 model) — audience: 9 shared, 7 model — groups: glm (a, b)`.
  *  One owner segment per owner, in ownerTally's format (list.ts): the total,
  *  then the non-zero classes. Computed over the WHOLE store, not the listed
  *  view: the view is what this model injects, the tally is where the store's
  *  knowledge lives — which models hold it, and how much of it is already
  *  shared. An owner the view hides is exactly the one the agent needs to know
- *  about before deciding what to mark shared. */
-function tallyLine(counts: AudienceTally): string {
+ *  about before deciding what to mark shared. While model groups are
+ *  configured a final `groups:` segment names them (list.groupsSegment — the
+ *  same segment as the /harness list header). It is APPENDED, after the
+ *  audience: the line without groups stays a strict prefix of the line with. */
+function tallyLine(counts: AudienceTally, groups: ModelGroups | undefined): string {
   const owners = [...counts.owners].map(([key, count]) => ownerTally(key, count));
-  return `Tally: ${owners.join(", ")} — audience: ${counts.shared} shared, ${counts.model} model.`;
+  const listed = groupsSegment(groups);
+  return `Tally: ${owners.join(", ")} — audience: ${counts.shared} shared, ${counts.model} model${listed ? ` — ${listed}` : ""}.`;
 }
 
 /** harness_list execute: list items, optionally filtered. */
@@ -215,15 +240,20 @@ export async function executeHarnessList(
   // harness_mutate, so one config key switches both tools together. With it
   // OFF every item reads as model-bound: the pre-0.26 listing, whole.
   const config = await loadConfig();
-  const visibility: VisibilityOptions = {
-    crossModel: (config.crossModel ?? DEFAULT_CROSS_MODEL).enabled,
-  };
+  // The view rule is the same conversion injection uses (audience.visibilityOf):
+  // a member's view is its whole group's view while model groups are
+  // configured, and with the switch OFF every item reads as model-bound: the
+  // pre-0.26 listing, whole. The groups behind the `groups:` segment and the
+  // structured tally are the ones the conversion passed — none while off.
+  const visibility: VisibilityOptions = visibilityOf(config.crossModel);
+  const groups = visibility.modelGroups;
   // The VIEW key decides what the listing shows, through the one audience
-  // rule (isVisibleTo): the shared items plus the key's own, active and
-  // inactive alike. Default = the active model's view (what gets injected
-  // this turn); "*" = every model; an explicit id = that model's view. When no
-  // active model is known (no turn started) and no filter is given, return
-  // all so the agent is never silently shown an empty store during setup.
+  // rule (isVisibleTo): the shared items plus the key's own — every member's
+  // under model groups — active and inactive alike. Default = the active
+  // model's view (what gets injected this turn); "*" = every model; an
+  // explicit id = that model's view. When no active model is known (no turn
+  // started) and no filter is given, return all so the agent is never silently
+  // shown an empty store during setup.
   const viewKey =
     modelFilter === undefined ? getActiveModelKey() : modelFilter === "*" ? undefined : modelFilter;
   let items = listItems(kind);
@@ -243,7 +273,7 @@ export async function executeHarnessList(
                   const sup = supportSummary(i.support);
                   return `[${i.id}] (${i.kind}, importance ${i.importance.toFixed(2)}, ${i.active ? "active" : "inactive"}, ${audienceChip(i)}model ${i.ownerModel || "(orphan)"}) ${i.content}\n  evidence: ${i.evidence}${i.check ? `\n  check: ${i.check}` : ""}${sup ? `\n  ${sup}` : ""}`;
                 })
-                .join("\n")}\n${tallyLine(counts)}`,
+                .join("\n")}\n${tallyLine(counts, groups)}`,
       },
     ],
     details: { count: items.length, items },
@@ -269,6 +299,9 @@ export async function executeHarnessList(
       })),
       // Whole-store tally, the `Tally:` line as data. Owner keys are the raw
       // ownerModel ("" = orphan), so a script can look an item's owner up.
+      // `groups` (issue #51, part 2) rides along only while groups are
+      // configured: id → members, i.e. which of those owners share one
+      // harness of `model` items.
       tally: {
         owners: Object.fromEntries(
           [...counts.owners].map(([key, count]) => [
@@ -276,6 +309,7 @@ export async function executeHarnessList(
             { shared: count.shared, model: count.model },
           ]),
         ),
+        ...(groups ? { groups: groupsTally(groups) } : {}),
         shared: counts.shared,
         model: counts.model,
       },

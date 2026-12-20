@@ -44,6 +44,7 @@ import { REFINE_COMMAND_DESCRIPTION } from "./command-meta.js";
 import { buildClassify } from "./classify.js";
 import { handleRefineChecks } from "./checks.js";
 import { resolveBindingKey, branchEntries } from "./vmodel.js";
+import { visibilityOf } from "./audience.js";
 import type { AnyEntry, AppliedDelta } from "./types.js";
 import {
   DEFAULT_CROSS_MODEL,
@@ -187,12 +188,14 @@ async function buildProposeInput(
   // from evidence-gated signals only (citations, keeps/drops, refine-run
   // outcomes), filtered to what the ACTIVE MODEL is INJECTED (issue #51: the
   // `shared` items whoever owns them, plus its own) and stays empty when there
-  // is nothing to say. The cross-model switch is passed through explicitly:
-  // under the same config as injection, so a disabled feature never feeds the
-  // improver a shared lesson the next request then withholds.
+  // is nothing to say. The cross-model block is passed through with the same
+  // conversion injection uses (audience.visibilityOf), so under one config the
+  // improver is never fed a lesson the next request withholds: the switch off
+  // hides the shared items, and a configured model group (issue #51, part 2)
+  // adds the `model` items of the active model's group to the digest.
   const lessons = buildLessonsDigest(getState(), branch, {
     ownerKey: ownerKey ?? "",
-    crossModel: (config.crossModel ?? DEFAULT_CROSS_MODEL).enabled,
+    ...visibilityOf(config.crossModel),
   });
   return {
     config: proposerConfig,

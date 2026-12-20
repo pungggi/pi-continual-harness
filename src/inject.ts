@@ -22,7 +22,10 @@
 // WHO the candidates are is decided by the audience rule in audience.ts
 // (issue #51): a `shared` item is injected under every model, a `model` item
 // only under its owner's binding key. The context_with_system handler passes
-// `crossModel.enabled` down — `false` makes every item model-bound again.
+// the resolved `crossModel` block down through audience.visibilityOf:
+// `enabled: false` makes every item model-bound again, and a configured
+// `modelGroups` lets a `model` item reach every member of its owner's group
+// (the second PR on #51).
 
 import type {
   BeforeAgentStartEvent,
@@ -44,11 +47,11 @@ import {
   estimateTokens,
   type InjectionConfig,
 } from "./select.js";
-import { loadConfig, DEFAULT_CROSS_MODEL } from "./config.js";
+import { loadConfig } from "./config.js";
 import { resolveBindingKey, branchEntries } from "./vmodel.js";
 import type { ComponentKind, HarnessItem, NormalizedProvenance } from "./types.js";
 import { DEFAULT_PROVENANCE } from "./types.js";
-import type { VisibilityOptions } from "./audience.js";
+import { visibilityOf, type VisibilityOptions } from "./audience.js";
 
 const TITLES: Record<ComponentKind, string> = {
   prompt: "Self-improved prompt notes",
@@ -97,8 +100,10 @@ export function resetInjectionStats(): void {
  * Render the harness block for a single model. Selection (`cfg`) defaults to the
  * shipped policy when omitted — importance-ordered, capped per kind and by a
  * total token budget (see select.ts). The candidates are the active items
- * VISIBLE to `ownerKey` (src/audience.ts): the `shared` ones plus those owned
- * by that key. A model-bound note of another model is never rendered.
+ * VISIBLE to `ownerKey` (src/audience.ts): the `shared` ones plus those bound
+ * to that key — its own, and with a configured `visibility.modelGroups` those
+ * of every member of its group (issue #51, part 2). A model-bound note of a
+ * model outside that circle is never rendered.
  *
  * An undefined `ownerKey` (no model known) is NOT an early exit any more: it
  * renders the `shared` items — a model-agnostic lesson does not depend on
@@ -107,9 +112,11 @@ export function resetInjectionStats(): void {
  * them. It returns "" when nothing is selected, i.e. when the store holds no
  * shared item.
  *
- * `visibility` carries the `crossModel.enabled` switch (default on):
- * `{ crossModel: false }` treats every item as model-bound, so a shared item
- * renders for its owner only (the pre-0.26 isolation).
+ * `visibility` carries the resolved cross-model options (audience.ts,
+ * `visibilityOf`; default on, no groups): `{ crossModel: false }` treats
+ * every item as model-bound, so a shared item renders for its owner only (the
+ * pre-0.26 isolation); `modelGroups` widens a `model` item to its owner's
+ * group.
  *
  * `prov` (defaults on) is the provenance policy: `label` marks agent-authored
  * items inline as "(unverified: agent-authored)" and adds one intro line
@@ -262,13 +269,14 @@ export async function handleContextWithSystem(
   // stamped for a stale key until the next agent start — injection would show
   // one model's items while harness_mutate writes another's.
   if (key) setActiveModelKey(key);
-  // `crossModel.enabled: false` restores the pre-0.26 isolation here too:
-  // shared items count as model-bound, so only their owner is injected them.
-  // loadConfig always resolves the block; the fallback only names the default
-  // for a partial config a direct caller could hand in.
-  const block = renderHarnessBlock(key, injection, provenance, {
-    crossModel: crossModel?.enabled ?? DEFAULT_CROSS_MODEL.enabled,
-  });
+  // visibilityOf turns the resolved block into the options the render takes
+  // (the same conversion every read surface uses): `crossModel.enabled: false`
+  // restores the pre-0.26 isolation — shared items count as model-bound, so
+  // only their owner is injected them — and a configured `crossModel.modelGroups`
+  // lets a model item reach every member of the active model's group. An
+  // absent block (a partial config a direct caller could hand in) is the
+  // shipped default.
+  const block = renderHarnessBlock(key, injection, provenance, visibilityOf(crossModel));
   if (!block) return; // nothing to inject — do not own the transcript
   const messages = [...event.messages];
   const sys = messages[0] as

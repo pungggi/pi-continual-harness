@@ -30,7 +30,7 @@
 // content only). Overlaps are rounded to 4 decimals for stable JSON.
 
 import { createHash } from "node:crypto";
-import { duplicateKey } from "./audience.js";
+import { duplicateKey, type ModelGroups } from "./audience.js";
 import { IMPORTANCE_FLOOR, REFINE_ENTRY, STATE_ENTRY } from "./store.js";
 import { DEDUPE_THRESHOLD, durableLayer, tokenOverlap } from "./proposer.js";
 import { DEFAULT_REF_BUMP } from "./config.js";
@@ -91,6 +91,10 @@ export interface CorpusOptions {
    *  calibration evidence: a cross-owner shared pair must not become a
    *  negative with the feature off. */
   crossModel?: boolean | undefined;
+  /** The resolved `crossModel.modelGroups` (issue #51, part 2): the planner's
+   *  pool again — `model` items of one group are compared with each other, so
+   *  they are not_dup candidates too. Ignored with `crossModel: false`. */
+  modelGroups?: ModelGroups | undefined;
 }
 
 // ---- tuning knobs -----------------------------------------------------------
@@ -274,7 +278,8 @@ function lifecycle(item: HarnessItem, event: LifecycleEvent, importance: number)
  *  `deltas` comes from the audit entry's `appliedDeltas` (0.11.0+). Legacy
  *  entries carry only a numeric count — pass [] there: dup reconstruction is
  *  impossible without delete reasons, but not_dup candidates still emit.
- *  `crossModel` selects the not_dup pool (see CorpusOptions). */
+ *  `crossModel` selects the not_dup pool (see CorpusOptions); `modelGroups`
+ *  widens it per effective key, exactly like the planner. */
 function collectDedupePairs(
   current: HarnessState,
   pre: HarnessState,
@@ -282,6 +287,7 @@ function collectDedupePairs(
   seen: Set<string>,
   out: DedupePairRecord[],
   crossModel: boolean | undefined,
+  modelGroups: ModelGroups | undefined,
 ): void {
   const currentById = new Map(current.items.map((i) => [i.id, i]));
   const preById = new Map(pre.items.map((i) => [i.id, i]));
@@ -310,9 +316,10 @@ function collectDedupePairs(
   // owners, `model` items only per owner — so a shared pair with two owners
   // becomes a candidate and its record carries both (calibrating the engine
   // on cross-owner merges needs those). With `crossModel: false` the pool is
-  // the owner again, exactly as the planner then sees it.
+  // the owner again, exactly as the planner then sees it. Under model groups
+  // (issue #51, part 2) members of one group pool together, like the planner.
   const poolOf = (i: HarnessItem): string =>
-    crossModel === false ? i.ownerModel : duplicateKey(i);
+    crossModel === false ? i.ownerModel : duplicateKey(i, modelGroups);
   const candidates = current.items.filter((i) => i.active && !deletedIds.has(i.id));
   for (let i = 0; i < candidates.length; i++) {
     for (let j = i + 1; j < candidates.length; j++) {
@@ -396,6 +403,7 @@ export function buildCorpus(entries: Iterable<unknown>, opts: CorpusOptions = {}
         seen,
         pairs,
         opts.crossModel,
+        opts.modelGroups,
       );
     },
   });

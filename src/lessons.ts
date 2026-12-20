@@ -24,7 +24,7 @@
 // Everything here is PURE over (state, branch entries): no I/O, no config,
 // fully unit-testable, and silent when there is nothing supportable to say.
 
-import { isVisibleTo, type VisibilityOptions } from "./audience.js";
+import { isVisibleTo, type ModelGroups, type VisibilityOptions } from "./audience.js";
 import type { HarnessItem, HarnessState } from "./types.js";
 import { preview } from "./list.js";
 import { REFINE_ENTRY, STATE_ENTRY } from "./store.js";
@@ -184,6 +184,11 @@ export interface DigestOptions {
    *  `shared` items as model-bound, so a defined ownerKey names that owner's
    *  items ONLY — the pre-0.26 owner-only digest. */
   crossModel?: boolean | undefined;
+  /** The resolved `crossModel.modelGroups` (issue #51, part 2). With a defined
+   *  ownerKey the digest names what that model is INJECTED, so under groups
+   *  that includes the `model` items of every member of its group: the
+   *  improver is told about every note the next request carries. */
+  modelGroups?: ModelGroups | undefined;
 }
 
 /** Cap an assembled digest: drop trailing sections until it fits. */
@@ -215,9 +220,11 @@ export function buildLessonsDigest(
   const sections: string[] = [];
   // The same visibility rule as injection (audience.ts). An absent option is
   // "not passed" — left out of the object rather than sent as undefined, so
-  // isVisibleTo applies its own default (cross-model ON).
-  const visibility: VisibilityOptions =
-    opts.crossModel === undefined ? {} : { crossModel: opts.crossModel };
+  // isVisibleTo applies its own defaults (cross-model ON, no groups).
+  const visibility: VisibilityOptions = {
+    ...(opts.crossModel === undefined ? {} : { crossModel: opts.crossModel }),
+    ...(opts.modelGroups ? { modelGroups: opts.modelGroups } : {}),
+  };
   const active = state.items.filter(
     (i) => i.active && (opts.ownerKey === undefined || isVisibleTo(i, opts.ownerKey, visibility)),
   );

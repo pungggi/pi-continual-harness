@@ -15,7 +15,8 @@
 //     higher-importance keeper; `merge: false` restores delete-only. Pure
 //     function of state — deterministic, no model call, fully testable.
 //     Compared within one dedupe POOL: `shared` items across owners, `model`
-//     items per owner (issue #51; DedupeOptions.crossModel).
+//     items per owner, or per GROUP when model groups are configured (issue
+//     #51; DedupeOptions.crossModel / .modelGroups).
 //
 // The interface supports a dedicated-model proposer — one that makes its own
 // hidden LLM call to produce deltas directly, instead of delegating to the
@@ -30,9 +31,9 @@
 // named proposer, then select it via /refine --proposer <name> or config.
 
 import type { Delta, HarnessItem, HarnessState } from "./types.js";
-import { DEFAULT_CROSS_MODEL, type HarnessConfig } from "./config.js";
+import { DEFAULT_CROSS_MODEL, type HarnessConfig, type NormalizedCrossModel } from "./config.js";
 import type { ClassifyFn } from "./classify.js";
-import { duplicateKey } from "./audience.js";
+import { duplicateKey, type ModelGroups } from "./audience.js";
 import { refineIssueHint } from "./issues.js";
 import { mergeSupport } from "./store.js";
 
@@ -266,16 +267,33 @@ export interface DedupeOptions {
    *  `false` pools strictly per owner again (the pre-0.26 planner, matching
    *  the ownership check that returns with the switch off). */
   crossModel?: boolean | undefined;
+  /** The resolved `crossModel.modelGroups` (issue #51, part 2). With the
+   *  switch on, the pool of a `model` item is its EFFECTIVE key
+   *  (audience.effectiveKey): the owner alone, or the whole group when the
+   *  owner is a member. Every member is injected all of them, so two members'
+   *  copies of one lesson are a duplicate until they merge — a group holds
+   *  each lesson once. Absent (no groups configured) pools per owner, exactly
+   *  as before; ignored together with the groups when `crossModel` is `false`. */
+  modelGroups?: ModelGroups | undefined;
 }
 
 /** Shipped defaults: merge ON at the historical 0.6 threshold. */
 export const DEFAULT_DEDUPE: DedupeOptions = { threshold: DEDUPE_THRESHOLD, merge: true };
 
-/** Attach the cross-model switch to dedupe options. `undefined` (no config
- *  block — a direct proposer call) leaves the base options untouched: an
- *  absent option IS the default-on pool. */
-function withCrossModel(base: DedupeOptions, enabled: boolean | undefined): DedupeOptions {
-  return enabled === undefined ? base : { ...base, crossModel: enabled };
+/** Attach a resolved `crossModel` block to dedupe options. `undefined` (no
+ *  config block — a direct proposer call) leaves the base options untouched:
+ *  an absent option IS the default-on pool. A block always sets the switch,
+ *  and passes its model groups only when it has any. */
+function withCrossModel(
+  base: DedupeOptions,
+  block: NormalizedCrossModel | undefined,
+): DedupeOptions {
+  if (block === undefined) return base;
+  return {
+    ...base,
+    crossModel: block.enabled,
+    ...(block.modelGroups ? { modelGroups: block.modelGroups } : {}),
+  };
 }
 
 // tokenize/tokenOverlap moved to similarity.ts (re-exported above).
@@ -337,12 +355,13 @@ export function planDedupePairs(
 ): DedupeGroup[] {
   const similarity = opts.similarity ?? tokenOverlap;
   // The pool two items must share to be compared (see DedupeOptions.crossModel):
-  // shared-across-owners by default, strictly per owner with the switch off.
+  // shared-across-owners by default, strictly per owner with the switch off,
+  // and per effective key under model groups (a group is ONE pool).
   // A `shared` item and a model-bound one never pool, not even for the same
   // owner: a merge keeps the higher-importance item's audience, which would
   // silently change what every OTHER model is injected.
   const pool = (i: HarnessItem): string =>
-    opts.crossModel === false ? i.ownerModel : duplicateKey(i);
+    opts.crossModel === false ? i.ownerModel : duplicateKey(i, opts.modelGroups);
   const ordered = state.items.filter((i) => i.active).sort((a, b) => b.importance - a.importance);
   const keepers: DedupeGroup[] = [];
   for (const cand of ordered) {
@@ -419,10 +438,12 @@ export function deltasFromGroups(
  * kind, dedupe pool, durable layer (scope+project) — and their content
  * similarity is >= opts.threshold. The pool is audience.ts's `duplicateKey`
  * (issue #51): `shared` items pool across owners, since every model is
- * injected all of them; `model` items pool per owner; `crossModel: false`
- * pools strictly per owner (see DedupeOptions.crossModel). A similarity
- * engine MAY abstain per pair (see SimilarityResult): an abstaining pair is
- * treated as NOT duplicates.
+ * injected all of them; `model` items pool per owner, or per GROUP when
+ * `opts.modelGroups` is set (issue #51, part 2: a group holds one copy of a
+ * lesson, so two members' copies merge like same-owner duplicates);
+ * `crossModel: false` pools strictly per owner (see DedupeOptions.crossModel).
+ * A similarity engine MAY abstain per pair (see SimilarityResult): an
+ * abstaining pair is treated as NOT duplicates.
  *
  * Merge semantics (ACE-style deterministic merge, never a prose rewrite):
  * the higher-importance item is the KEEPER and keeps its content verbatim;
@@ -507,9 +528,10 @@ export function confirmGroups(
 export const dedupeProposer: DeltaProposer = {
   name: "dedupe",
   async propose({ state, config, classify }): Promise<ProposeResult> {
-    // The dedupe pool follows `crossModel.enabled` (default on): shared items
-    // merge across owners only while any model may maintain any item.
-    const opts = withCrossModel(config?.dedupe ?? DEFAULT_DEDUPE, config?.crossModel?.enabled);
+    // The dedupe pool follows the `crossModel` block (default on): shared
+    // items merge across owners, and `model` items of one model group merge
+    // with each other, only while any model may maintain any item.
+    const opts = withCrossModel(config?.dedupe ?? DEFAULT_DEDUPE, config?.crossModel);
     if (!classify) {
       const deltas = planDedupe(state, opts);
       return deltas.length ? { deltas } : {};
