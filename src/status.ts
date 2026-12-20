@@ -447,8 +447,8 @@ export function renderStatusReport(
       ` — audience ${r.audience.shared} shared / ${r.audience.model} model.`,
   );
   // Per-owner tally (issue #51): which models hold the store, and how much
-  // of each holding is shared. An owner with nothing shared prints the bare
-  // total ("model" is the default class).
+  // of each holding is shared. Every owner spells out its class breakdown
+  // (ownerTally), whatever it holds: one format on every surface.
   if (r.owners.length > 0) {
     lines.push(`Owners: ${r.owners.map((o) => ownerTally(o.key, o)).join(", ")}.`);
   }

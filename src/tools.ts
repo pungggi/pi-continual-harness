@@ -193,8 +193,10 @@ function audienceChip(i: HarnessItem): string {
 }
 
 /** The trailing `Tally:` line of a non-empty harness_list result (issue #51):
- *  `Tally: a/x (12: 9 shared, 3 model), b/y (4: 4 model) — audience: 9 shared, 7 model.`
- *  It is computed over the WHOLE store, not the listed view: the view is what
+ *  `Tally: anthropic/sonnet (12: 9 shared, 3 model), google/gemini (4: 4 model) — audience: 9 shared, 7 model.`
+ *  One owner segment per owner, in ownerTally's format (list.ts): the total,
+ *  then the non-zero classes. Computed over the WHOLE store, not the listed
+ *  view: the view is what
  *  this model injects, the tally is where the store's knowledge lives — which
  *  models hold it, and how much of it is already shared. An owner the view
  *  hides is exactly the one the agent needs to know about before deciding

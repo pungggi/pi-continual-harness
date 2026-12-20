@@ -243,9 +243,13 @@ const ListParams = {
   type: "object",
   properties: {
     kind: stringEnum(KIND_VALUES),
+    // `model` selects a VIEW, not an owner filter (issue #51): the shared
+    // items plus the items of that model. Wording is budgeted: harness_list
+    // is pinned at 130 declared tokens (test/schemas.test.ts).
     model: {
       type: "string",
-      description: "Owner model as provider/id; omit = the active model; * = all models.",
+      description:
+        "Model view = its own + shared items. Omit = the active model; provider/id = that model; * = all.",
     },
   },
 };
@@ -295,7 +299,7 @@ export function harnessListTool(
     name: "harness_list",
     label: "List harness state",
     description:
-      "List items in the Continual Harness state (self-improved prompt notes, memory, skill descriptions, sub-agent specs), optionally by kind and owner model.",
+      "List items in the Continual Harness state (self-improved prompt notes, memory, skill descriptions, sub-agent specs), optionally by kind and model view.",
     promptSnippet: "Read Continual Harness self-improvement state",
     promptGuidelines: [
       "Call harness_list before proposing changes so you operate on current state.",

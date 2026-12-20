@@ -102,7 +102,7 @@ const SUBCOMMANDS: CompletionEntry[] = [
   },
   {
     name: "list",
-    description: "Read items — compact rows, -f for full text (--kind/--scope filter)",
+    description: "Read items: compact rows, -f for full text (--kind/--scope/--audience filter)",
   },
   { name: "prune", description: "Decay & prune inactive items (--decay <days>)" },
   { name: "keep", description: "Bump item importance (+0.1)" },

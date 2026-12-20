@@ -160,7 +160,8 @@ function resolveProposer(ctx: ExtensionContext, name: string | undefined): Delta
  *  the caller adds as a defensive copy): loaded config (an explicit
  *  --threshold overrides the dedupe threshold for this run), the one-shot
  *  model completion, the classifier adapter, and the evidence-gated lessons
- *  digest scoped to the active model's items. */
+ *  digest scoped to what the active model is INJECTED (its own items plus
+ *  the shared ones, under the cross-model switch). */
 async function buildProposeInput(
   ctx: ExtensionContext,
   evidence: string,

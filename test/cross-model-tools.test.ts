@@ -458,7 +458,17 @@ describe("harness_list — diagnostics of an empty view (issue #51)", () => {
       `No memory items for model ${GLM_54}; it sees 1 item(s) in other kinds: skill (1). ` +
         '(1 memory item(s) exist for other models — re-run with model:"*" to see them.)',
     );
-    expect(shared.id).toBeTruthy();
+    // That "1 item(s) in other kinds" IS the shared skill: take its audience
+    // away and the model sees nothing at all, so the message flips to the
+    // empty-view variant (review L9: the old `shared.id` check could not fail).
+    applyDeltas([{ op: "update", id: shared.id, audience: "model" }], () => {});
+    const unshared = (await list({ kind: "memory" })).content[0]!.text;
+    expect(unshared).toBe(
+      `No items for model ${GLM_54}. The store holds 2 item(s), owned by: ${GLM_53} (2). ` +
+        'No memory items for this model either; 1 memory item(s) exist for other models — re-run with model:"*" to see them. ' +
+        POINTER,
+    );
+    expect(unshared).not.toContain("other kinds");
   });
 });
 
@@ -1229,6 +1239,25 @@ describe("/harness share — registration, completions, command description (iss
     expect(HARNESS_COMMAND_DESCRIPTION).toContain("status · list · adopt");
     const { commands } = setup();
     expect(commands.get("harness")!.description).toBe(HARNESS_COMMAND_DESCRIPTION);
+  });
+
+  // Review L9 (issue #51): the `list` menu line still named two of its three
+  // filters.
+  it("the `list` menu line names all three filters, --audience included", async () => {
+    const { commands } = setup();
+    const complete = commands.get("harness")!.getArgumentCompletions!;
+    expect(await complete("li")).toEqual([
+      {
+        value: "list",
+        label: "list",
+        description:
+          "Read items: compact rows, -f for full text (--kind/--scope/--audience filter)",
+      },
+    ]);
+    // …and the flag menu one level deeper offers it.
+    expect(await complete("list --a")).toEqual([
+      { value: "list --audience", label: "--audience", description: expect.any(String) },
+    ]);
   });
 });
 

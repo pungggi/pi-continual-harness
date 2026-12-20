@@ -174,7 +174,8 @@ const ListParams = Type.Object({
   kind: Type.Optional(StringEnum(KIND_VALUES)),
   model: Type.Optional(
     Type.String({
-      description: "Owner model as provider/id; omit = the active model; * = all models.",
+      description:
+        "Model view = its own + shared items. Omit = the active model; provider/id = that model; * = all.",
     }),
   ),
 });
@@ -436,12 +437,12 @@ describe("prompt cost of the model-facing tools", () => {
   // Measured after the schema-text diet: 637 and 120 tokens (0.25.0 shipped
   // 754 and 148). Issue #51 added `audience` to the create/update shapes:
   // harness_mutate measured 712 on 2026-12-20 (+75), so its ceiling rose from
-  // 670 to 730 (owner decision, docs/PLAN-cross-model.md §7); harness_list
-  // gained an optional output field and stayed at 120. (An outputSchema is
-  // not declared per request — issue #51's `tally` and the required
-  // `audience` on output items cost nothing here.) The ceilings leave
-  // ~5 % headroom; wording that costs more must raise a number here on
-  // purpose — or cut elsewhere first.
+  // 670 to 730 (owner decision, docs/PLAN-cross-model.md §7). harness_list
+  // gained an optional output field (free: an outputSchema is not declared per
+  // request) and its `model` parameter was reworded to say it selects a VIEW
+  // (128 measured, +8: review L9 of issue #51). The ceilings leave
+  // roughly 2 % headroom; wording that costs more must raise a number here
+  // on purpose — or cut elsewhere first.
   const CEILING = { harness_mutate: 730, harness_list: 130 } as const;
 
   it("harness_mutate stays within its declaration budget", () => {

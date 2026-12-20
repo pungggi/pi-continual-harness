@@ -59,16 +59,6 @@ export interface RefineRun {
   followedByStateChange?: boolean | undefined;
 }
 
-/** Annotate runs with followedByStateChange by co-walking state entries.
- *
- *  Attribution subtlety (review r4341960980): runRefine writes a direct-apply
- *  run's harness-state snapshot BEFORE that run's own audit entry, so a state
- *  entry sitting between run k and run k+1 may belong to EITHER. Disambiguate
- *  by ownership: if run k+1 direct-applied (applied > 0), exactly one of those
- *  state entries is its own snapshot and must NOT be credited to run k.
- *  Leftover entries credit run k (its steering mutation — or a human keep/drop
- *  in between, an acceptable false credit: it only ever LIFTS the gate, never
- *  makes it skip). */
 /** True for a `harness-state` entry the audience migration wrote (its
  *  optional `mutation` record carries `migration`, see types.ts). */
 function isMigrationEntry(data: Record<string, unknown> | undefined): boolean {
@@ -80,6 +70,16 @@ function isMigrationEntry(data: Record<string, unknown> | undefined): boolean {
   );
 }
 
+/** Annotate runs with followedByStateChange by co-walking state entries.
+ *
+ *  Attribution subtlety (review r4341960980): runRefine writes a direct-apply
+ *  run's harness-state snapshot BEFORE that run's own audit entry, so a state
+ *  entry sitting between run k and run k+1 may belong to EITHER. Disambiguate
+ *  by ownership: if run k+1 direct-applied (applied > 0), exactly one of those
+ *  state entries is its own snapshot and must NOT be credited to run k.
+ *  Leftover entries credit run k (its steering mutation — or a human keep/drop
+ *  in between, an acceptable false credit: it only ever LIFTS the gate, never
+ *  makes it skip). */
 export function classifyRuns(entries: Iterable<unknown>): RefineRun[] {
   const runs: RefineRun[] = [];
   let pending: RefineRun | undefined;
