@@ -1075,8 +1075,9 @@ async function handleAdopt(
   // key (virtualBinding-aware), not the raw selection. Under "physical" a
   // router selection adopts as the routed model, so both the self-adopt guard
   // and the already-owned filter below must see the same key as
-  // create-stamping (review #25).
-  const { virtualBinding } = await loadConfig();
+  // create-stamping (review #25). The cross-model switch rides along from
+  // the same read: it decides whether the shared-source skip below applies.
+  const { virtualBinding, crossModel } = await loadConfig();
   const active =
     resolveBindingKey(ctx.model, branchEntries(ctx), virtualBinding) ?? getActiveModelKey();
   if (from === active) {
@@ -1101,7 +1102,12 @@ async function handleAdopt(
   // is injected them already, so a copy would only add a model-bound
   // duplicate that no dedupe run can merge (a shared item and a model item
   // never pool). Like the two filters below, this runs before the cap.
-  const unshared = source.filter((i) => audienceOf(i) !== "shared");
+  // ONLY while cross-model items are ON (review L2): with the switch off a
+  // shared item is NOT injected for the adopter (every item reads as
+  // model-bound), so the copy is the only way the adopter ever gets it.
+  // Skipping it then would close the one path to that knowledge.
+  const skipShared = (crossModel ?? DEFAULT_CROSS_MODEL).enabled;
+  const unshared = source.filter((i) => !(skipShared && audienceOf(i) === "shared"));
   const alreadyShared = source.length - unshared.length;
   // Foreign-project items are SKIPPED, not re-stamped: adopting an item
   // scoped to project A from a session in project B would stamp the copy with

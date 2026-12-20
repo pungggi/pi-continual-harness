@@ -583,6 +583,60 @@ describe("/harness adopt handler — shared source items are never copied (issue
       ),
     ).toBe(true);
   });
+
+  // Review L2 (issue #51): the skip exists because every model is injected a
+  // shared item already. With the kill switch off that premise is gone (the
+  // adopter is NOT injected it), so the item must stay adoptable.
+  it('with { "crossModel": { "enabled": false } } the shared source item is offered for adoption', async () => {
+    const { pi, tools, commands, ctx, sentMessages, notifications } = makeFakePi([]);
+    continualHarness(pi);
+    const dir = mkdtempSync(join(tmpdir(), "pi-ch-adopt-off-"));
+    const cfgFile = join(dir, "harness.json");
+    writeFileSync(cfgFile, JSON.stringify({ crossModel: { enabled: false } }));
+    resetConfigCache();
+    await loadConfig(cfgFile);
+    try {
+      seedSource();
+      await commands.get("harness")!.handler("adopt --from anthropic/sonnet --all", ctx());
+      // Both source items are up for adoption: no "already shared" skip.
+      expect(sentMessages).toHaveLength(1);
+      const prompt = sentMessages[0]!;
+      expect(prompt).toContain(
+        "/harness adopt --all — 2 item(s) up for adoption from anthropic/sonnet",
+      );
+      expect(prompt).toContain("shared toolchain fact");
+      expect(prompt).toContain("sonnet-only quirk");
+      expect(notifications.map((n) => n.msg)).toEqual([
+        "Steering agent to adopt 2 item(s) from anthropic/sonnet.",
+      ]);
+      // And the copy is what the adopter keeps: while the feature is off the
+      // tool boundary drops `audience`, so the adopted item is model-bound to
+      // the adopter — the only form in which it is injected here at all.
+      setActiveModelKey("test/main");
+      const mutate = tools.get("harness_mutate")!;
+      await (mutate.execute as (...a: unknown[]) => Promise<unknown>)(undefined, {
+        deltas: [
+          {
+            op: "create",
+            kind: "memory",
+            content: "shared toolchain fact",
+            evidence: "e (adopted from anthropic/sonnet)",
+            importance: 0.5,
+            audience: "shared",
+          },
+        ],
+      });
+      const copy = getState().items.find((i) => i.ownerModel === "test/main")!;
+      expect(copy.content).toBe("shared toolchain fact");
+      expect(copy.audience).toBe("model");
+      // The source item itself is untouched (copy, not move).
+      expect(getState().items.filter((i) => i.ownerModel === "anthropic/sonnet")).toHaveLength(2);
+    } finally {
+      setActiveModelKey(undefined);
+      rmSync(dir, { recursive: true, force: true });
+      resetConfigCache();
+    }
+  });
 });
 
 describe("/harness adopt — binding-aware self-adopt guard (review #25)", () => {
