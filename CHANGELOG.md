@@ -119,8 +119,8 @@ the git tags (`git tag -l`) and the [GitHub release history](https://github.com/
 - **`harness_mutate` declaration cost**: `audience` on create and update
   raises the pinned ceiling from 670 to 730 tokens (712 measured, +75; 739
   with Pi's codemode line, was 665). `harness_list` rewords its `model`
-  parameter (it selects a model's view): 128 tokens (was 120; ceiling 130;
-  151 with the codemode line).
+  parameter (it selects a model's view): 123 tokens (was 120; ceiling 130;
+  146 with the codemode line).
 
 ### Fixed
 

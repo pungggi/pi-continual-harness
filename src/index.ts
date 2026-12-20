@@ -68,6 +68,7 @@ export {
   type ProposedDelta,
   type ProposeResult,
   type SimilarityResult,
+  type SteeringPromptOptions,
 } from "./proposer.js";
 
 // Harnessing-level recursion (Harness², arXiv 2610.14224): evidence-gated

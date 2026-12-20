@@ -397,7 +397,7 @@ note. Every item now carries an **audience** next to its owner
   un-shares; a failing persist rolls `applyDeltas` back in memory too; an
   update that changes only the audience keeps `updatedAt`; a direct-apply
   proposer batch records its actor; `harness_list`'s `model` parameter says it
-  selects a view (128 tokens, ceiling 130).
+  selects a view (123 tokens, ceiling 130).
 
 **Effort:** ~1400 lines of `src` across 19 files (new `src/audience.ts`) +
 ~3700 lines of tests (four new test files) + docs and `harness.schema.json`.

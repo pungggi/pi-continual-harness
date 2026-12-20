@@ -1130,7 +1130,7 @@ budget, pinned in [`test/schemas.test.ts`](../test/schemas.test.ts):
 - **`harness_mutate`**: ceiling 730 estimated tokens (712 measured). The
   `audience` field (0.26.0) added 75 tokens, so the ceiling rose from 670 on
   purpose (739 with Pi's codemode line, was 665).
-- **`harness_list`**: ceiling 130 estimated tokens (128 measured; 151 with
+- **`harness_list`**: ceiling 130 estimated tokens (123 measured; 146 with
   the codemode line).
 
 The estimate is Pi's own (characters / 3.5). This keeps the package's share

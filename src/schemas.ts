@@ -249,7 +249,7 @@ const ListParams = {
     model: {
       type: "string",
       description:
-        "Model view = its own + shared items. Omit = the active model; provider/id = that model; * = all.",
+        "Model view as provider/id (its items + shared); omit = the active model; * = all.",
     },
   },
 };
