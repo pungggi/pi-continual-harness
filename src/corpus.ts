@@ -30,6 +30,7 @@
 // content only). Overlaps are rounded to 4 decimals for stable JSON.
 
 import { createHash } from "node:crypto";
+import { duplicateKey } from "./audience.js";
 import { IMPORTANCE_FLOOR, REFINE_ENTRY, STATE_ENTRY } from "./store.js";
 import { DEDUPE_THRESHOLD, durableLayer, tokenOverlap } from "./proposer.js";
 import { DEFAULT_REF_BUMP } from "./config.js";
@@ -64,6 +65,9 @@ export interface DedupePairRecord {
   /** Present on "not_dup" records: the label is inferred from non-merge, not
    *  human-confirmed. */
   needs_review?: true;
+  /** `kinds`: the (one) kind both items share. `owners`: the items' owners in
+   *  store order — ONE entry while both share an owner, BOTH (distinct) when
+   *  a `shared` pool spans owners (issue #51). */
   meta: { kinds: ComponentKind[]; owners: string[] };
 }
 
@@ -110,6 +114,13 @@ export function parseDedupeDelete(
 
 function round4(x: number): number {
   return Math.round(x * 1e4) / 1e4;
+}
+
+/** The owners behind a compared pair: one entry while both items share an
+ *  owner (the pre-0.26 record shape, byte-identical), both — distinct by
+ *  construction — when a `shared` pool spans owners. */
+function pairOwners(a: HarnessItem, b: HarnessItem): string[] {
+  return a.ownerModel === b.ownerModel ? [a.ownerModel] : [a.ownerModel, b.ownerModel];
 }
 
 function hash(content: string): string {
@@ -284,14 +295,18 @@ function collectDedupePairs(
 
   // not_dup candidates: everything the planner COULD have compared (same key
   // fields, active, not deleted this run) but did not merge, with an
-  // informative overlap. Always relative to the CURRENT state.
+  // informative overlap. Always relative to the CURRENT state. The pool rule
+  // is the planner's (duplicateKey): `shared` items are compared across
+  // owners, `model` items only per owner — so a shared pair with two owners
+  // becomes a candidate and its record carries both (calibrating the engine
+  // on cross-owner merges needs those).
   const candidates = current.items.filter((i) => i.active && !deletedIds.has(i.id));
   for (let i = 0; i < candidates.length; i++) {
     for (let j = i + 1; j < candidates.length; j++) {
       const a = candidates[i]!;
       const b = candidates[j]!;
       if (a.kind !== b.kind) continue;
-      if (a.ownerModel !== b.ownerModel) continue;
+      if (duplicateKey(a) !== duplicateKey(b)) continue;
       if (durableLayer(a) !== durableLayer(b)) continue;
       const sim = tokenOverlap(a.content, b.content);
       if (sim < NOT_DUP_FLOOR || sim >= DEDUPE_THRESHOLD) continue;
@@ -302,7 +317,7 @@ function collectDedupePairs(
         b.content,
         "not_dup",
         round4(sim),
-        { kinds: [a.kind], owners: [a.ownerModel] },
+        { kinds: [a.kind], owners: pairOwners(a, b) },
         true,
       );
     }

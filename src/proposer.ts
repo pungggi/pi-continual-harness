@@ -14,6 +14,8 @@
 //     token overlap (threshold configurable), unioning their evidence into the
 //     higher-importance keeper; `merge: false` restores delete-only. Pure
 //     function of state — deterministic, no model call, fully testable.
+//     Compared within one dedupe POOL: `shared` items across owners, `model`
+//     items per owner (issue #51; DedupeOptions.crossModel).
 //
 // The interface supports a dedicated-model proposer — one that makes its own
 // hidden LLM call to produce deltas directly, instead of delegating to the
@@ -30,6 +32,7 @@
 import type { Delta, HarnessItem, HarnessState } from "./types.js";
 import type { HarnessConfig } from "./config.js";
 import type { ClassifyFn } from "./classify.js";
+import { duplicateKey } from "./audience.js";
 import { refineIssueHint } from "./issues.js";
 import { mergeSupport } from "./store.js";
 
@@ -132,12 +135,13 @@ export interface DeltaProposer {
  *  domains — and one DOMAIN-SPECIFIC candidate per task; the ablation shows
  *  scoping is load-bearing). Our translation: every create must declare which
  *  kind it is, and the durable layer follows from it — invariant → global,
- *  domain → project. Exported for tests.
+ *  domain → project. Exported for tests. Since 0.26 (issue #51) it also
+ *  carries ONE audience rule for creates (`audience` below).
  *
  *  @param lessons - the evidence-gated lessons digest (""/undefined = none).
  *  @param issueHint - the cross-package section (refineIssueHint, issues.ts);
- *  ""/undefined appends nothing, which keeps the prompt byte-identical to the
- *  pre-0.25.0 text when `issueProposer.refineHint` is off. */
+ *  ""/undefined appends nothing: the prompt is then the pre-0.25.0 text plus
+ *  exactly that audience line. */
 export function buildSteeringPrompt(
   evidence: string,
   lookback: number,
@@ -150,6 +154,12 @@ export function buildSteeringPrompt(
     '- DOMAIN-SPECIFIC (knowledge, procedures, constraints of THIS project): create with scope "project" (it is stamped to this session\'s project).',
     "A trajectory may justify either, both, or neither — never force a domain fact into a global note.",
   ].join("\n");
+  // Audience (issue #51): creates default to "model", so a lesson that holds
+  // for every model stays local unless the improver says so. One line is the
+  // whole rule — this prompt rides on every /refine, so it must not grow
+  // beyond that.
+  const audience =
+    'Audience: set "audience": "shared" on a create that holds for every model (toolchain, workflow, owner preferences). Leave it out for a note about this model\'s own quirks.';
   return [
     `/refine (online self-improvement, last ${lookback} turns as evidence)`,
     "",
@@ -162,6 +172,7 @@ export function buildSteeringPrompt(
     "",
     scoped,
     "",
+    audience,
     "Constraints: never rewrite the whole store; ground every change in evidence; if nothing durable is worth recording, say so and do nothing.",
     'Evidence must point at the trajectory itself — a command, a path, a verbatim line, an error — never self-reported success ("worked perfectly" with nothing quoted is not evidence).',
     ...(lessons ? ["", lessons] : []),
@@ -219,10 +230,26 @@ export interface DedupeOptions {
    *  (e.g. a conformal engine below confidence): an abstaining pair is never
    *  treated as duplicates, whatever the score. */
   similarity?: (a: string, b: string) => number | SimilarityResult;
+  /** The `crossModel.enabled` config switch (issue #51). Two items must share
+   *  a POOL to be duplicates. Default (absent / true): the pool is
+   *  `duplicateKey(item)` — `shared` items form ONE pool across owners,
+   *  because every model is injected all of them, so two near-identical shared
+   *  notes (e.g. old `/harness adopt` copies marked shared) would repeat in
+   *  every model's block — while `model` items pool per owner as before.
+   *  `false` pools strictly per owner again (the pre-0.26 planner, matching
+   *  the ownership check that returns with the switch off). */
+  crossModel?: boolean | undefined;
 }
 
 /** Shipped defaults: merge ON at the historical 0.6 threshold. */
 export const DEFAULT_DEDUPE: DedupeOptions = { threshold: DEDUPE_THRESHOLD, merge: true };
+
+/** Attach the cross-model switch to dedupe options. `undefined` (no config
+ *  block — a direct proposer call) leaves the base options untouched: an
+ *  absent option IS the default-on pool. */
+function withCrossModel(base: DedupeOptions, enabled: boolean | undefined): DedupeOptions {
+  return enabled === undefined ? base : { ...base, crossModel: enabled };
+}
 
 // tokenize/tokenOverlap moved to similarity.ts (re-exported above).
 
@@ -282,6 +309,13 @@ export function planDedupePairs(
   opts: DedupeOptions = DEFAULT_DEDUPE,
 ): DedupeGroup[] {
   const similarity = opts.similarity ?? tokenOverlap;
+  // The pool two items must share to be compared (see DedupeOptions.crossModel):
+  // shared-across-owners by default, strictly per owner with the switch off.
+  // A `shared` item and a model-bound one never pool, not even for the same
+  // owner: a merge keeps the higher-importance item's audience, which would
+  // silently change what every OTHER model is injected.
+  const pool = (i: HarnessItem): string =>
+    opts.crossModel === false ? i.ownerModel : duplicateKey(i);
   const ordered = state.items.filter((i) => i.active).sort((a, b) => b.importance - a.importance);
   const keepers: DedupeGroup[] = [];
   for (const cand of ordered) {
@@ -289,9 +323,7 @@ export function planDedupePairs(
     let best = 0;
     for (const k of keepers) {
       if (k.keeper.kind !== cand.kind) continue;
-      // Per-model isolation: each model keeps its own copy, so two near-
-      // identical items bound to different models are NOT duplicates.
-      if (k.keeper.ownerModel !== cand.ownerModel) continue;
+      if (pool(k.keeper) !== pool(cand)) continue;
       // Same durable layer only (see durableLayer).
       if (durableLayer(k.keeper) !== durableLayer(cand)) continue;
       const { score: sim, abstain } = asSimilarity(similarity(k.keeper.content, cand.content));
@@ -357,9 +389,13 @@ export function deltasFromGroups(
 /**
  * Pure dedupe planner: merges (or, with merge:false, drops) near-duplicate
  * ACTIVE items. Two items are duplicates iff they share the key fields —
- * kind, ownerModel, durable layer (scope+project) — and their content
- * similarity is >= opts.threshold. A similarity engine MAY abstain per pair
- * (see SimilarityResult): an abstaining pair is treated as NOT duplicates.
+ * kind, dedupe pool, durable layer (scope+project) — and their content
+ * similarity is >= opts.threshold. The pool is audience.ts's `duplicateKey`
+ * (issue #51): `shared` items pool across owners, since every model is
+ * injected all of them; `model` items pool per owner; `crossModel: false`
+ * pools strictly per owner (see DedupeOptions.crossModel). A similarity
+ * engine MAY abstain per pair (see SimilarityResult): an abstaining pair is
+ * treated as NOT duplicates.
  *
  * Merge semantics (ACE-style deterministic merge, never a prose rewrite):
  * the higher-importance item is the KEEPER and keeps its content verbatim;
@@ -444,7 +480,9 @@ export function confirmGroups(
 export const dedupeProposer: DeltaProposer = {
   name: "dedupe",
   async propose({ state, config, classify }): Promise<ProposeResult> {
-    const opts = config?.dedupe ?? DEFAULT_DEDUPE;
+    // The dedupe pool follows `crossModel.enabled` (default on): shared items
+    // merge across owners only while any model may maintain any item.
+    const opts = withCrossModel(config?.dedupe ?? DEFAULT_DEDUPE, config?.crossModel?.enabled);
     if (!classify) {
       const deltas = planDedupe(state, opts);
       return deltas.length ? { deltas } : {};
