@@ -91,6 +91,27 @@ describe("classifyRuns", () => {
     expect(isEffectiveRun(runs[0]!)).toBe(true);
   });
 
+  it("does not credit the one-time audience migration to the previous run (issue #51)", () => {
+    // A pre-0.26 branch whose last /refine was a no-op gets ONE migration
+    // entry at its next session start. That entry is bookkeeping (it stamps
+    // audience: "model", behavior unchanged), not evidence the run changed
+    // anything — crediting it would hand the history gate one false
+    // "effective" run and keep it open once.
+    const migration = {
+      type: "custom",
+      customType: "harness-state",
+      data: {
+        state: { items: [] },
+        version: 1,
+        mutation: { migration: "audience", ops: [] },
+      },
+    };
+    const runs = classifyRuns([refineEntry({ applied: 0 }), migration]);
+    expect(runs[0]!.followedByStateChange).toBe(false);
+    expect(isEffectiveRun(runs[0]!)).toBe(false);
+    expect(recentIneffectiveRuns([refineEntry({ applied: 0 }), migration], 1)).toBe(true);
+  });
+
   it("tolerates malformed entries instead of throwing", () => {
     const runs = classifyRuns([
       { type: "custom", customType: "harness-refinement" },

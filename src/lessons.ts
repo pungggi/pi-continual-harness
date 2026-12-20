@@ -69,6 +69,17 @@ export interface RefineRun {
  *  Leftover entries credit run k (its steering mutation — or a human keep/drop
  *  in between, an acceptable false credit: it only ever LIFTS the gate, never
  *  makes it skip). */
+/** True for a `harness-state` entry the audience migration wrote (its
+ *  optional `mutation` record carries `migration`, see types.ts). */
+function isMigrationEntry(data: Record<string, unknown> | undefined): boolean {
+  const mutation = data?.mutation;
+  return (
+    typeof mutation === "object" &&
+    mutation !== null &&
+    (mutation as { migration?: unknown }).migration === "audience"
+  );
+}
+
 export function classifyRuns(entries: Iterable<unknown>): RefineRun[] {
   const runs: RefineRun[] = [];
   let pending: RefineRun | undefined;
@@ -87,7 +98,11 @@ export function classifyRuns(entries: Iterable<unknown>): RefineRun[] {
     if (!raw || typeof raw !== "object") continue;
     const e = raw as { type?: string; customType?: string; data?: Record<string, unknown> };
     if (e.type === "custom" && e.customType === STATE_ENTRY) {
-      if (pending) stateAfter += 1;
+      // The one-time audience migration (issue #51) is bookkeeping, not a
+      // change the pending run caused: a resumed pre-0.26 branch would
+      // otherwise hand its last (possibly no-op) run one false "effective"
+      // credit. Its entry is recognizable by `mutation.migration`.
+      if (pending && !isMigrationEntry(e.data)) stateAfter += 1;
       continue;
     }
     if (e.type === "custom" && e.customType === REFINE_ENTRY) {

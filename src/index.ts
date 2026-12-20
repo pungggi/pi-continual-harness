@@ -82,6 +82,10 @@ export {
   type RefineRun,
 } from "./lessons.js";
 export { mergeSupport, renderSupport, parseSupport } from "./store.js";
+// The one-time audience migration (issue #51): stamps `audience: "model"` on
+// un-migrated items and persists ONE audited entry. Re-exported so companions
+// and tests can verify the migration without reaching into internal paths.
+export { migrateAudience } from "./store.js";
 export {
   DEFAULT_CROSS_MODEL,
   DEFAULT_ISSUE_PROPOSER,
