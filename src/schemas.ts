@@ -18,7 +18,7 @@ import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 // startup graph (see module header). It remains a peerDependency for exactly
 // this typing plus companion packages that build schemas themselves.
 import type { TSchema } from "typebox";
-import { KIND_VALUES } from "./types.js";
+import { AUDIENCE_VALUES, KIND_VALUES } from "./types.js";
 
 // Re-exported for existing imports (tests, companions); the one list now
 // lives in types.ts so every module shares it.
@@ -84,6 +84,10 @@ const CreateShape = {
       description:
         "Optional one-line shell command verifying this item (exit 0 = holds), e.g. 'npm run typecheck'. Auto-runs at /refine only once owner-trusted; until then only via /harness check.",
     },
+    audience: stringEnum(AUDIENCE_VALUES, {
+      description:
+        'Audience: "shared" injects the item under every model. Omit for a note specific to this model.',
+    }),
   },
   required: ["op", "kind", "content", "evidence"],
 };
@@ -107,6 +111,7 @@ const UpdateShape = {
       description:
         'Replaces the check command ("" clears it). Writing one re-marks the item agent-authored (unverified).',
     },
+    audience: stringEnum(AUDIENCE_VALUES, { description: "Change the audience." }),
   },
   required: ["op", "id"],
 };
@@ -141,6 +146,9 @@ const ItemSchema = {
     importance: { type: "number" },
     active: { type: "boolean" },
     ownerModel: { type: "string" },
+    // Issue #51: the item's audience. Optional (not in `required`) because
+    // pre-0.26 snapshots and imported items carry none (absent = "model").
+    audience: stringEnum(AUDIENCE_VALUES),
     scope: stringEnum(["global", "project"]),
     project: { type: "string" },
     provenance: stringEnum(["owner", "agent"], {

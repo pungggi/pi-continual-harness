@@ -23,8 +23,10 @@ import {
   type HarnessMutateParams,
 } from "./schemas.js";
 import { applyDeltas, getActiveModelKey, getState, listItems, makePersist } from "./store.js";
+import type { PersistFn } from "./store.js";
 import { supportSummary, tally } from "./list.js";
-import type { AppliedDelta, ComponentKind, Delta } from "./types.js";
+import { DEFAULT_CROSS_MODEL, loadConfig } from "./config.js";
+import type { AppliedDelta, ComponentKind, Delta, MutationAudit, MutationOp } from "./types.js";
 
 export type { HarnessListParams, HarnessMutateParams };
 
@@ -47,6 +49,12 @@ function validText(v: unknown, max: number, field: string, where: string): strin
   if (typeof v !== "string") return `${where}: ${field} must be a string`;
   if (v.length > max) return `${where}: ${field} exceeds maxLength ${max}`;
   return undefined;
+}
+
+/** The optional `audience` of a create/update delta: absent, or one of the
+ *  two enum values the schema declares (same rule as `scope`). */
+function validAudience(v: unknown): boolean {
+  return v === undefined || v === "shared" || v === "model";
 }
 
 /** Validate a raw deltas array against the mutate schema's constraints.
@@ -87,6 +95,7 @@ export function validateDeltas(raw: unknown): string | undefined {
         const chk = validText(delta.check, MAX_CHECK_CHARS, "check", where);
         if (chk) return chk;
       }
+      if (!validAudience(delta.audience)) return `${where}: audience must be shared|model`;
     } else if (delta.op === "update") {
       const id = validText(delta.id, 200, "id", where);
       if (id) return id;
@@ -115,6 +124,7 @@ export function validateDeltas(raw: unknown): string | undefined {
         const chk = validText(delta.check, MAX_CHECK_CHARS, "check", where);
         if (chk) return chk;
       }
+      if (!validAudience(delta.audience)) return `${where}: audience must be shared|model`;
     } else if (delta.op === "delete") {
       const id = validText(delta.id, 200, "id", where);
       if (id) return id;
@@ -213,6 +223,34 @@ export async function executeHarnessList(
   };
 }
 
+/** The ops of a batch's audit that changed an item NOT owned by the actor
+ *  (issue #51). Undefined when no model drove the batch, or when every
+ *  update/delete stayed on the actor's own items — then there is nothing to
+ *  call out and the result stays as lean as before. Creates never count: a
+ *  created item belongs to the actor (or is an orphan nobody owns). */
+function foreignOps(audit: MutationAudit | undefined): MutationOp[] | undefined {
+  if (audit?.actor === undefined) return undefined;
+  const foreign = audit.ops.filter((op) => op.op !== "create" && op.owner !== audit.actor);
+  return foreign.length > 0 ? foreign : undefined;
+}
+
+/** One result line naming the foreign items a batch maintained, grouped by
+ *  op and in delta order — the actor learns WHOSE note it just changed:
+ *  `Cross-model: updated h_a (owner zai/glm-5.3); deleted h_b (owner zai/glm-5.3).` */
+function crossModelLine(foreign: MutationOp[]): string {
+  const named = (op: "update" | "delete"): string =>
+    foreign
+      .filter((o) => o.op === op)
+      .map((o) => `${o.id} (owner ${o.owner || "(orphan)"})`)
+      .join(", ");
+  const parts: string[] = [];
+  const updated = named("update");
+  if (updated) parts.push(`updated ${updated}`);
+  const deleted = named("delete");
+  if (deleted) parts.push(`deleted ${deleted}`);
+  return `Cross-model: ${parts.join("; ")}.`;
+}
+
 /** harness_mutate execute: apply a batch of deltas as the active model. */
 export async function executeHarnessMutate(
   pi: ExtensionAPI,
@@ -227,6 +265,17 @@ export async function executeHarnessMutate(
     };
   }
   const incoming = params.deltas as Delta[];
+  // Cross-model policy (issue #51) from the cached config (session_start loads
+  // it; a cold cache reads the file once here):
+  //  - ON (default): `audience` is the model's to choose on create/update, a
+  //    create without one gets `crossModel.defaultAudience`, and any model may
+  //    update, deactivate or delete any item — the audited entry records actor
+  //    and owner, and the result names the owner.
+  //  - OFF: the pre-0.26 isolation, whole — `audience` is stripped like every
+  //    server-only field, creates are model-bound, and an update/delete of
+  //    another model's item is rejected with the two-model error (rolled back).
+  const config = await loadConfig();
+  const crossModel = config.crossModel ?? DEFAULT_CROSS_MODEL;
   // `support`, `ownerModel` and `provenance` are SERVER-ONLY (support: review
   // r4341960971; ownerModel: per-model isolation promises the model can never
   // choose the owner — creates stamp to the active model, updates keep theirs;
@@ -239,22 +288,21 @@ export async function executeHarnessMutate(
   // boundary — the only model-facing write path. Internal writers (dedupe
   // merge, keep/drop, outcome loop, direct-apply proposers) call applyDeltas
   // directly and keep them; the proposers pass authoredBy:"agent" instead.
+  // With cross-model items OFF, `audience` joins them: the feature is
+  // disabled, so a declared audience must not be honored either.
   const deltas = incoming.map((d): Delta => {
-    if (
-      (d.op === "create" || d.op === "update") &&
-      ("support" in d || "ownerModel" in d || "provenance" in d)
-    ) {
-      const copy: Delta & {
-        support?: unknown;
-        ownerModel?: unknown;
-        provenance?: unknown;
-      } = { ...d };
-      delete copy.support;
-      delete copy.ownerModel;
-      delete copy.provenance;
-      return copy;
-    }
-    return d;
+    if (d.op !== "create" && d.op !== "update") return d;
+    const copy: Delta & {
+      support?: unknown;
+      ownerModel?: unknown;
+      provenance?: unknown;
+      audience?: unknown;
+    } = { ...d };
+    delete copy.support;
+    delete copy.ownerModel;
+    delete copy.provenance;
+    if (!crossModel.enabled) delete copy.audience;
+    return copy;
   });
   // Evidence-grounding warnings (non-blocking): scan CREATE deltas for
   // self-reported success with no trajectory artifact and surface the note
@@ -265,30 +313,47 @@ export async function executeHarnessMutate(
     const w = groundingWarning(d.evidence);
     if (w) warnings.push(`delta ${i + 1}: ${w}`);
   });
-  // The active model is the ACTOR: creates bind to it, and update/delete are
-  // scoped to it (per-model isolation). When the active model is unknown (no
-  // turn started) there is no actor — creates become orphans, adopted next
-  // turn, and update/delete are unscoped (graceful fallback).
+  // The active model is the ACTOR: creates bind to it, and it is recorded as
+  // such on the audited entry. When the active model is unknown (no turn
+  // started) there is no actor — creates become orphans, adopted next turn,
+  // and the entry records none. With cross-model items OFF the actor also
+  // scopes update/delete to its own items (the pre-0.26 isolation).
   // authoredBy:"agent" is the trust boundary: everything written through this
   // tool (creates AND content rewrites) stamps provenance: "agent".
-  const applied: AppliedDelta[] = applyDeltas(deltas, makePersist(pi), getActiveModelKey(), {
+  //
+  // The batch hands its audit to the persist callback: intercept it here so
+  // the result can name the owners of foreign items (the entry keeps the same
+  // record — see makePersist).
+  const append = makePersist(pi);
+  let audit: MutationAudit | undefined;
+  const persist: PersistFn = (snapshot, ver, batchAudit) => {
+    audit = batchAudit;
+    append(snapshot, ver, batchAudit);
+  };
+  const applied: AppliedDelta[] = applyDeltas(deltas, persist, getActiveModelKey(), {
     authoredBy: "agent",
+    defaultAudience: crossModel.enabled ? crossModel.defaultAudience : "model",
+    ...(crossModel.enabled ? {} : { strictOwnership: true }),
   });
   const created = applied.filter((a) => a.op === "create").length;
   const updated = applied.filter((a) => a.op === "update").length;
   const deleted = applied.filter((a) => a.op === "delete").length;
+  // Cross-model maintenance is allowed, not silent: when the actor changed
+  // another model's item the result says whose (one line, grouped by op).
+  const foreign = foreignOps(audit);
   return {
     content: [
       {
         type: "text",
         text:
           `Applied ${applied.length} delta(s): ${created} created, ${updated} updated, ${deleted} deleted.` +
+          (foreign ? `\n${crossModelLine(foreign)}` : "") +
           (warnings.length > 0
             ? `\nWarning (${warnings.length}):\n- ${warnings.join("\n- ")}`
             : ""),
       },
     ],
-    details: { applied, warnings, version: getState().items.length },
+    details: { applied, warnings, version: getState().items.length, crossModel: foreign },
     structuredContent: { applied: applied.length, created, updated, deleted },
   };
 }

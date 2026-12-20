@@ -423,56 +423,76 @@ describe("harness_mutate — stamps create with the active model", () => {
 describe("harness_mutate — isolation enforces update/delete on the active model", () => {
   beforeEach(reset);
 
-  it("rejects an update targeting another model's item (atomic rollback)", async () => {
-    applyDeltas(
-      [
-        {
-          op: "create",
-          kind: "memory",
-          content: "theirs",
-          evidence: "e",
-          ownerModel: "google/gemini",
-        },
-      ],
-      () => {},
-    );
-    const id = getState().items[0]!.id;
-    setActiveModelKey("anthropic/sonnet");
-    const { pi, tools } = fakePi();
-    registerTools(pi);
-    const mutate = tools.get("harness_mutate")!;
-    await expect(
-      (mutate.execute as (...a: unknown[]) => Promise<unknown>)(undefined, {
-        deltas: [{ op: "update", id, content: "hijacked" }],
-      }),
-    ).rejects.toThrow(/owned by/);
-    expect(getState().items[0]!.content).toBe("theirs"); // unchanged (rolled back)
+  // Since issue #51 any model may update or delete any item BY DEFAULT (the
+  // audited entry records actor and owner). The pre-0.26 rejection below
+  // survives only with `crossModel.enabled: false`, which restores the strict
+  // isolation whole — so both tests pin that mode.
+  it("crossModel disabled: rejects an update targeting another model's item (atomic rollback)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pi-ch-iso-"));
+    writeFileSync(join(dir, "harness.json"), JSON.stringify({ crossModel: { enabled: false } }));
+    await loadConfig(join(dir, "harness.json"));
+    try {
+      applyDeltas(
+        [
+          {
+            op: "create",
+            kind: "memory",
+            content: "theirs",
+            evidence: "e",
+            ownerModel: "google/gemini",
+          },
+        ],
+        () => {},
+      );
+      const id = getState().items[0]!.id;
+      setActiveModelKey("anthropic/sonnet");
+      const { pi, tools } = fakePi();
+      registerTools(pi);
+      const mutate = tools.get("harness_mutate")!;
+      await expect(
+        (mutate.execute as (...a: unknown[]) => Promise<unknown>)(undefined, {
+          deltas: [{ op: "update", id, content: "hijacked" }],
+        }),
+      ).rejects.toThrow(/owned by/);
+      expect(getState().items[0]!.content).toBe("theirs"); // unchanged (rolled back)
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      resetConfigCache();
+    }
   });
 
-  it("rejects a delete targeting another model's item", async () => {
-    applyDeltas(
-      [
-        {
-          op: "create",
-          kind: "memory",
-          content: "theirs",
-          evidence: "e",
-          ownerModel: "google/gemini",
-        },
-      ],
-      () => {},
-    );
-    const id = getState().items[0]!.id;
-    setActiveModelKey("anthropic/sonnet");
-    const { pi, tools } = fakePi();
-    registerTools(pi);
-    const mutate = tools.get("harness_mutate")!;
-    await expect(
-      (mutate.execute as (...a: unknown[]) => Promise<unknown>)(undefined, {
-        deltas: [{ op: "delete", id, reason: "cross-model" }],
-      }),
-    ).rejects.toThrow(/owned by/);
-    expect(getState().items).toHaveLength(1); // not deleted
+  it("crossModel disabled: rejects a delete targeting another model's item", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pi-ch-iso2-"));
+    writeFileSync(join(dir, "harness.json"), JSON.stringify({ crossModel: { enabled: false } }));
+    await loadConfig(join(dir, "harness.json"));
+    try {
+      applyDeltas(
+        [
+          {
+            op: "create",
+            kind: "memory",
+            content: "theirs",
+            evidence: "e",
+            ownerModel: "google/gemini",
+          },
+        ],
+        () => {},
+      );
+      const id = getState().items[0]!.id;
+      setActiveModelKey("anthropic/sonnet");
+      const { pi, tools } = fakePi();
+      registerTools(pi);
+      const mutate = tools.get("harness_mutate")!;
+      await expect(
+        (mutate.execute as (...a: unknown[]) => Promise<unknown>)(undefined, {
+          deltas: [{ op: "delete", id, reason: "cross-model" }],
+        }),
+      ).rejects.toThrow(/owned by/);
+      expect(getState().items).toHaveLength(1); // not deleted
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      resetConfigCache();
+    }
   });
 
   it("allows update of the active model's own items", async () => {

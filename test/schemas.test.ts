@@ -18,6 +18,7 @@ import {
   MAX_EVIDENCE_CHARS,
   MAX_REASON_CHARS,
 } from "../src/schemas.js";
+import { AUDIENCE_VALUES } from "../src/types.js";
 
 // The historical TypeBox definitions, copied from the pre-#36 tools.ts (which
 // itself mirrored pi-ai's StringEnum helper) — extended with the length caps
@@ -57,6 +58,12 @@ const CreateShape = Type.Object({
         "Optional one-line shell command verifying this item (exit 0 = holds), e.g. 'npm run typecheck'. Auto-runs at /refine only once owner-trusted; until then only via /harness check.",
     }),
   ),
+  audience: Type.Optional(
+    StringEnum(AUDIENCE_VALUES, {
+      description:
+        'Audience: "shared" injects the item under every model. Omit for a note specific to this model.',
+    }),
+  ),
 });
 
 const UpdateShape = Type.Object({
@@ -79,6 +86,7 @@ const UpdateShape = Type.Object({
         'Replaces the check command ("" clears it). Writing one re-marks the item agent-authored (unverified).',
     }),
   ),
+  audience: Type.Optional(StringEnum(AUDIENCE_VALUES, { description: "Change the audience." })),
 });
 
 const DeleteShape = Type.Object({
@@ -100,6 +108,7 @@ const ItemSchema = Type.Object({
   importance: Type.Number(),
   active: Type.Boolean(),
   ownerModel: Type.String(),
+  audience: Type.Optional(StringEnum(AUDIENCE_VALUES)),
   scope: Type.Optional(StringEnum(["global", "project"])),
   project: Type.Optional(Type.String()),
   provenance: Type.Optional(
@@ -279,6 +288,53 @@ describe("pi-schema tool-argument validation (pi 1.5)", () => {
     expect(list.parse({ kind: "memory", model: "anthropic/claude-sonnet-4" }).ok).toBe(true);
     expect(list.parse({ kind: "bogus" }).ok).toBe(false);
   });
+
+  // Issue #51: `audience` is the model's to choose on create and update.
+  it("audience is an optional enum on create and update", () => {
+    // The declared shape per delta op (structural view of the hand-written
+    // schema; the TypeBox suite above pins it against the reference copy).
+    interface Shape {
+      properties: Record<string, { const?: string }>;
+      required: string[];
+    }
+    const shapes = (
+      harnessMutateTool(stub).parameters as unknown as {
+        properties: { deltas: { items: { anyOf: Shape[] } } };
+      }
+    ).properties.deltas.items.anyOf;
+    const shapeOf = (op: string) => shapes.find((s) => s.properties.op?.const === op);
+    expect(shapeOf("create")?.properties.audience).toEqual({
+      type: "string",
+      enum: ["shared", "model"],
+      description:
+        'Audience: "shared" injects the item under every model. Omit for a note specific to this model.',
+    });
+    expect(shapeOf("update")?.properties.audience).toEqual({
+      type: "string",
+      enum: ["shared", "model"],
+      description: "Change the audience.",
+    });
+    // Not in `required` on either shape: omitting it stays the common case.
+    expect(shapeOf("create")?.required).not.toContain("audience");
+    expect(shapeOf("update")?.required).not.toContain("audience");
+    // Valid on both ops ...
+    expect(
+      mutate.parse({
+        deltas: [create({ audience: "shared" }), { op: "update", id: "h_1", audience: "model" }],
+      }).ok,
+    ).toBe(true);
+    // ... and an invalid value fails pi-schema validation (path + keyword,
+    // like the suite above: the message wording is pi-schema's, not ours).
+    for (const op of ["create", "update"] as const) {
+      const r = mutate.parse({
+        deltas: [
+          op === "create" ? create({ audience: "bogus" }) : { op, id: "h_1", audience: "bogus" },
+        ],
+      });
+      if (r.ok) throw new Error(`expected rejection for ${op}`);
+      expect(r.errors[0]).toMatchObject({ path: `/deltas/0/audience`, keyword: "enum" });
+    }
+  });
 });
 
 // Prompt cost (2026-12-19): Pi declares { name, description, parameters } of
@@ -300,9 +356,13 @@ function declaredTokens(tool: { name: string; description?: string; parameters: 
 
 describe("prompt cost of the model-facing tools", () => {
   // Measured after the schema-text diet: 637 and 120 tokens (0.25.0 shipped
-  // 754 and 148). The ceilings leave ~5 % headroom; wording that costs more
-  // must raise a number here on purpose — or cut elsewhere first.
-  const CEILING = { harness_mutate: 670, harness_list: 130 } as const;
+  // 754 and 148). Issue #51 added `audience` to the create/update shapes:
+  // harness_mutate measured 712 on 2026-12-20 (+75), so its ceiling rose from
+  // 670 to 730 (owner decision, docs/PLAN-cross-model.md §7); harness_list
+  // gained an optional output field and stayed at 120. The ceilings leave
+  // ~5 % headroom; wording that costs more must raise a number here on
+  // purpose — or cut elsewhere first.
+  const CEILING = { harness_mutate: 730, harness_list: 130 } as const;
 
   it("harness_mutate stays within its declaration budget", () => {
     expect(declaredTokens(harnessMutateTool(stub))).toBeLessThanOrEqual(CEILING.harness_mutate);
