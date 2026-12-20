@@ -5,8 +5,12 @@
 //
 // Design (see src/inject.ts): the tools receive NO ctx, so before_agent_start
 // (which always fires first in a turn with ctx.model) caches the active model
-// key; harness_mutate stamps creates from that cache, harness_list filters on
-// it, and renderHarnessBlock injects only items bound to it.
+// key; harness_mutate stamps creates from that cache, and harness_list and
+// renderHarnessBlock filter on it. Since issue #51 that key selects a model's
+// VIEW — the `shared` items plus its own model-bound ones — through the one
+// isVisibleTo rule (src/audience.ts); with nothing shared it is still exactly
+// the owner's items, which is what the pins below exercise. The cross-model
+// cases live in test/cross-model-inject.test.ts and test/cross-model-tools.test.ts.
 
 import { describe, it, expect, beforeEach } from "vitest";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -17,6 +21,7 @@ import { registerInjection, renderHarnessBlock } from "../src/inject.js";
 import { registerTools } from "../src/tools.js";
 import { applyDeltas, getState, reconstruct, setActiveModelKey } from "../src/store.js";
 import { loadConfig, resetConfigCache } from "../src/config.js";
+import { primeDefaultConfig } from "./helpers.js";
 
 type Handler = (event?: unknown, ctx?: unknown) => unknown | Promise<unknown>;
 
@@ -58,19 +63,14 @@ async function reset(): Promise<void> {
   reconstruct([]);
   setActiveModelKey(undefined);
   // The handlers and both tools read the config (injection, provenance,
-  // crossModel). Prime the cache with a NON-EXISTENT temp path so these tests
-  // run on the shipped defaults and never read the developer's real
+  // crossModel). Prime the cache with the shipped defaults from a NON-EXISTENT
+  // temp path so these tests never read the developer's real
   // ~/.pi/agent/harness.json (nor inherit a stray cache entry from another
   // file). A test that needs other settings loads its own temp file after this.
-  await loadConfig(
-    join(
-      tmpdir(),
-      `pi-ch-test-no-config-${process.pid}-${Math.random().toString(36).slice(2)}.json`,
-    ),
-  );
+  await primeDefaultConfig();
 }
 
-describe("renderHarnessBlock — strict per-model isolation", () => {
+describe("renderHarnessBlock — model-bound items stay with their model (strict per-model isolation)", () => {
   beforeEach(reset);
 
   it("shows only the active model's items; a new model id sees a blank block", () => {
@@ -530,7 +530,7 @@ describe("harness_mutate — ownership of update/delete (strict only while cross
   });
 });
 
-describe("harness_list — model filtering", () => {
+describe("harness_list — the active model's view (shared + own), '*' and an explicit id", () => {
   beforeEach(reset);
 
   async function list(
@@ -544,7 +544,7 @@ describe("harness_list — model filtering", () => {
     return res.content[0]!.text;
   }
 
-  it("defaults to the active model; '*' returns all; an explicit id filters", async () => {
+  it("defaults to the active model's view; '*' returns all; an explicit id is that model's view", async () => {
     applyDeltas(
       [
         {
@@ -569,7 +569,7 @@ describe("harness_list — model filtering", () => {
     registerTools(pi);
     const listTool = tools.get("harness_list")!;
 
-    // default = active model only
+    // default = the active model's view (its own items; nothing is shared here)
     let text = await list(listTool, {});
     expect(text).toContain("mine");
     expect(text).not.toContain("theirs");
@@ -579,7 +579,7 @@ describe("harness_list — model filtering", () => {
     expect(text).toContain("mine");
     expect(text).toContain("theirs");
 
-    // explicit other model
+    // another model's view (explicit id)
     text = await list(listTool, { model: "google/gemini" });
     expect(text).not.toContain("mine");
     expect(text).toContain("theirs");

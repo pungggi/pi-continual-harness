@@ -14,8 +14,15 @@
 // `--scope project` lists every project-scoped item (rows carry the slug) and
 // `--scope all` lists everything. An item's undefined scope counts as global
 // (legacy snapshots / durable files — see types.ts).
+//
+// Audience (issue #51): rows mark `shared` items, `--audience <shared|model>`
+// filters by class, and the header tallies the candidate set by audience and
+// owner. This module also holds the audience TALLY the other read surfaces
+// share (harness_list's `Tally:` line and structuredContent, /harness status),
+// so the three cannot drift apart.
 
-import type { ComponentKind, HarnessItem, SupportInfo } from "./types.js";
+import { audienceOf } from "./audience.js";
+import type { Audience, ComponentKind, HarnessItem, SupportInfo } from "./types.js";
 
 /** `--scope` values for /harness list. `undefined` (no flag) = the session's
  *  layer set: global + the active project. */
@@ -27,6 +34,10 @@ export interface ListOptions {
   kind?: ComponentKind;
   /** Durable-scope filter; undefined = global + the active project. */
   scope?: ListScope;
+  /** `--audience` filter (issue #51): `shared` or `model` items only;
+   *  undefined = both. Applied through audienceOf, so an absent audience
+   *  filters as "model" exactly like everywhere else. */
+  audience?: Audience;
   /** `-f`: full text + evidence per item (default: one compact row). */
   full?: boolean;
   /** The active project's slug (from the session cwd); selects the default
@@ -49,6 +60,66 @@ export function preview(text: string, max = PREVIEW_LEN): string {
   return flat.length > max ? `${flat.slice(0, max)}…` : flat;
 }
 
+// ---- audience tally (shared by every read surface) --------------------------
+
+/** Audience counts of one population of items (issue #51). The exact shape of
+ *  a `structuredContent.tally.owners` entry, emitted verbatim. */
+export interface AudienceCount {
+  /** Items with audience "shared". */
+  shared: number;
+  /** Items with audience "model" (an absent audience reads as model). */
+  model: number;
+}
+
+/** Items counted by audience: per owner, plus the two totals. */
+export interface AudienceTally {
+  /** Per owner key (`ownerModel`; "" = an orphan), in FIRST-APPEARANCE order —
+   *  the store's own order, so the tally is deterministic without a sort. */
+  owners: Map<string, AudienceCount>;
+  shared: number;
+  model: number;
+}
+
+/** Count `items` by audience, in total and per owner. Pure. The one tally
+ *  behind harness_list's `Tally:` line and `structuredContent.tally`, the
+ *  `/harness list` header and the `/harness status` audience band — a count
+ *  that each surface took itself would drift, like the item renderers did. */
+export function tallyAudience(items: readonly HarnessItem[]): AudienceTally {
+  const tally: AudienceTally = { owners: new Map(), shared: 0, model: 0 };
+  for (const i of items) {
+    const audience = audienceOf(i);
+    tally[audience] += 1;
+    const count = tally.owners.get(i.ownerModel) ?? { shared: 0, model: 0 };
+    count[audience] += 1;
+    tally.owners.set(i.ownerModel, count);
+  }
+  return tally;
+}
+
+/** `9 shared, 3 model` — the NON-ZERO classes only, so an owner with one
+ *  class does not read `3 shared, 0 model`. Empty when both are zero. */
+export function audienceClasses(c: AudienceCount): string {
+  const parts: string[] = [];
+  if (c.shared > 0) parts.push(`${c.shared} shared`);
+  if (c.model > 0) parts.push(`${c.model} model`);
+  return parts.join(", ");
+}
+
+/** One owner in a tally line: `zai/glm-5.4 (14: 10 shared, 4 model)`. An
+ *  orphan owner prints as `(orphan)`. With `bareModel` an owner that holds
+ *  nothing shared prints the bare total (`(3)`): "model" is the default
+ *  class, so spelling it out adds nothing on the status Owners line; the
+ *  harness_list `Tally:` line keeps the explicit class on every owner. */
+export function ownerTally(
+  key: string,
+  count: AudienceCount,
+  opts: { bareModel?: boolean } = {},
+): string {
+  const classes = audienceClasses(count);
+  const bare = opts.bareModel === true && count.shared === 0;
+  return `${key || "(orphan)"} (${count.shared + count.model}${classes && !bare ? `: ${classes}` : ""})`;
+}
+
 /** True when an item belongs to the durable layer(s) the options select. */
 function inScope(i: HarnessItem, opts: ListOptions): boolean {
   switch (opts.scope) {
@@ -65,25 +136,39 @@ function inScope(i: HarnessItem, opts: ListOptions): boolean {
   }
 }
 
-/** Select the listable items: kind filter, scope filter, then importance
- *  desc with ties keeping store order — the same stable ranking policy as
- *  injection selection and /harness adopt. Pure. */
+/** True when an item is of the `--audience` class the options select
+ *  (absent = both). audienceOf, never the raw field: an absent audience is
+ *  "model", exactly as injection and harness_list read it. */
+function inAudience(i: HarnessItem, opts: ListOptions): boolean {
+  return opts.audience === undefined || audienceOf(i) === opts.audience;
+}
+
+/** Select the listable items: kind, scope and audience filters, then
+ *  importance desc with ties keeping store order — the same stable ranking
+ *  policy as injection selection and /harness adopt. Pure. */
 export function selectListItems(items: HarnessItem[], opts: ListOptions): HarnessItem[] {
   return items
-    .filter((i) => (opts.kind ? i.kind === opts.kind : true) && inScope(i, opts))
+    .filter(
+      (i) => (opts.kind ? i.kind === opts.kind : true) && inScope(i, opts) && inAudience(i, opts),
+    )
     .map((i, idx) => [i, idx] as const)
     .sort((a, b) => b[0].importance - a[0].importance || a[1] - b[1])
     .map(([i]) => i);
 }
 
-/** Compact row: `[id] kind importance scope preview` (issue #31's table);
- *  inactive items carry an `(inactive)` marker so the row stays one line.
- *  Agent-authored items carry an `(unverified)` marker — the row-level view
- *  of the provenance trust boundary (same class the injected block marks),
- *  hidden when the `provenance.label` gate is off (`markUnverified`). */
+/** Compact row: `[id] kind importance scope [shared] preview` (issue #31's
+ *  table); inactive items carry an `(inactive)` marker so the row stays one
+ *  line. A `shared` item carries a `shared` chip right after the scope
+ *  (issue #51) — the one class of item that injects under every model, so the
+ *  owner-less row still says it is not bound to anything. Agent-authored items
+ *  carry an `(unverified)` marker — the row-level view of the provenance trust
+ *  boundary (same class the injected block marks), hidden when the
+ *  `provenance.label` gate is off (`markUnverified`). */
 function row(i: HarnessItem, opts: ListOptions): string {
   const scope = i.scope === "project" ? `project:${i.project ?? "?"}` : "global";
   return `[${i.id}] ${i.kind.padEnd(8)} ${i.importance.toFixed(2)} ${scope} ${
+    audienceOf(i) === "shared" ? "shared " : ""
+  }${
     i.active ? "" : "(inactive) "
   }${opts.markUnverified !== false && i.provenance === "agent" ? "(unverified) " : ""}${preview(
     i.content,
@@ -112,6 +197,7 @@ function fullRow(i: HarnessItem, opts: ListOptions): string {
     i.kind,
     `importance ${i.importance.toFixed(2)}`,
     i.active ? "active" : "inactive",
+    ...(audienceOf(i) === "shared" ? ["shared"] : []),
     `model ${i.ownerModel || "(orphan)"}`,
     i.scope === "project" ? `project "${i.project ?? ""}"` : "global",
     ...(opts.markUnverified !== false && i.provenance === "agent"
@@ -131,10 +217,13 @@ function fullRow(i: HarnessItem, opts: ListOptions): string {
  *  once (adopt carries full-precision importance because the agent copies it
  *  verbatim into create deltas — review #25; split rounds to 2). One
  *  renderer, living with the other item renderers, keeps the layout in
- *  lockstep. */
+ *  lockstep. Since issue #51 the parenthetical ends with the owner
+ *  (`model <owner>`, always) and marks `shared` items before it: the share
+ *  prompt's whole decision is "does this generalize past its owner?", so the
+ *  owner has to be visible on every line. */
 export function formatItemLines(items: HarnessItem[], importance: "raw" | "fixed"): string[] {
   return items.flatMap((i, n) => [
-    `${n + 1}. [${i.id}] (${i.kind}, importance ${importance === "fixed" ? i.importance.toFixed(2) : i.importance}, ${i.scope === "project" ? `project "${i.project ?? ""}"` : "global"}) ${i.content}`,
+    `${n + 1}. [${i.id}] (${i.kind}, importance ${importance === "fixed" ? i.importance.toFixed(2) : i.importance}, ${i.scope === "project" ? `project "${i.project ?? ""}"` : "global"}${audienceOf(i) === "shared" ? ", shared" : ""}, model ${i.ownerModel || "(orphan)"}) ${i.content}`,
     `   evidence: ${i.evidence}`,
   ]);
 }
@@ -160,6 +249,16 @@ function scopeDescription(opts: ListOptions): string {
   }
 }
 
+/** The audience segment of a `/harness list` header (issue #51):
+ *  ` — audience: 2 shared, 3 model — owners: a (3: 1 shared, 2 model), b (2: 1 shared, 1 model)`.
+ *  Counted over the items of `items` whose id is in `shownIds`, in the order
+ *  `items` gives them (the store's own). */
+function audienceSummary(items: HarnessItem[], shownIds: Set<string>): string {
+  const counts = tallyAudience(items.filter((i) => shownIds.has(i.id)));
+  const owners = [...counts.owners].map(([key, count]) => ownerTally(key, count));
+  return ` — audience: ${counts.shared} shared, ${counts.model} model — owners: ${owners.join(", ")}`;
+}
+
 /** Render the whole `/harness list` notify string: header (count + active
  *  filters), rows (compact by default, full text + evidence with `full`),
  *  and distinct empty-state guidance for an empty store vs an empty filter
@@ -169,6 +268,14 @@ export function renderListReport(items: HarnessItem[], opts: ListOptions): strin
   const header =
     `Harness list: ${shown.length} item(s) — ${scopeDescription(opts)}` +
     (opts.kind ? `, kind ${opts.kind}` : "") +
+    (opts.audience ? `, audience ${opts.audience}` : "") +
+    // Audience counts and owner tally of the CANDIDATE set (what the scope +
+    // kind filters left): they describe exactly the rows below, so a filter
+    // can be checked against them. Counted in STORE order (the rows are
+    // importance-sorted), like harness_list's `Tally:` line. Only on a
+    // non-empty result — on an empty one the guidance below already says what
+    // the store holds instead.
+    (shown.length > 0 ? audienceSummary(items, new Set(shown.map((i) => i.id))) : "") +
     ` (${opts.full ? "full text" : "compact; -f for full text"}).`;
   // The default view hides foreign-project items on purpose (they are not
   // this session's layers) — say so instead of letting them look missing.
@@ -200,7 +307,7 @@ export function renderListReport(items: HarnessItem[], opts: ListOptions): strin
     // pseudo-flag like `--scope global+project` would not even parse.)
     return [
       header,
-      `Nothing matches the current filters. The store holds ${items.length} item(s): ${tally(items, (i) => i.kind)}. Widen --scope or drop --kind.`,
+      `Nothing matches the current filters. The store holds ${items.length} item(s): ${tally(items, (i) => i.kind)}. Widen --scope or drop --kind${opts.audience ? " / --audience" : ""}.`,
       ...(foreignNote ? [foreignNote] : []),
     ].join("\n");
   }

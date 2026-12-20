@@ -57,6 +57,10 @@ describe("/harness propose-issue handler", () => {
     const msg = sentMessages[0]!;
     expect(msg).toContain("/harness propose-issue");
     expect(msg).toContain(`the user chose [${id}] explicitly`);
+    // The item listing is the shared renderer's (issue #51: owner on every line).
+    expect(msg).toContain(
+      `1. [${id}] (prompt, importance 0.50, global, model (orphan)) purely-local lesson: run lint first`,
+    );
     expect(msg).toContain("(1 candidate)");
     expect(msg).toContain(`Current project: ${CWD}.`);
     expect(msg).toContain("none configured"); // no known targets by default

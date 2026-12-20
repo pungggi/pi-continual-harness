@@ -146,8 +146,11 @@ const ItemSchema = {
     importance: { type: "number" },
     active: { type: "boolean" },
     ownerModel: { type: "string" },
-    // Issue #51: the item's audience. Optional (not in `required`) because
-    // pre-0.26 snapshots and imported items carry none (absent = "model").
+    // Issue #51: the item's audience. REQUIRED on the output item: the tool
+    // always emits it, resolved through audienceOf — an absent field on a
+    // legacy item is reported as "model", so a script never has to re-implement
+    // the absent-means-model rule. (On the INPUT side it is optional, like on
+    // pre-0.26 snapshots and imported items.)
     audience: stringEnum(AUDIENCE_VALUES),
     scope: stringEnum(["global", "project"]),
     project: { type: "string" },
@@ -185,18 +188,44 @@ const ItemSchema = {
     "importance",
     "active",
     "ownerModel",
+    "audience",
     "createdAt",
     "updatedAt",
   ],
 };
 
+/** One owner's line of the harness_list tally: how many of its items are
+ *  shared and how many are model-bound. */
+const AudienceCountSchema = {
+  type: "object",
+  properties: {
+    shared: { type: "number" },
+    model: { type: "number" },
+  },
+  required: ["shared", "model"],
+};
+
+// Issue #51: `tally` counts the WHOLE store by audience — in total and per
+// owner key — as data for codemode scripts and ctx.executeTool() callers (the
+// text's trailing `Tally:` line). The owners map uses `additionalProperties`
+// rather than TypeBox Record's `patternProperties` on purpose: pi-codemode
+// renders the former as an index signature and silently drops the latter.
 const ListOutputSchema = {
   type: "object",
   properties: {
     count: { type: "number" },
     items: { type: "array", items: ItemSchema },
+    tally: {
+      type: "object",
+      properties: {
+        owners: { type: "object", additionalProperties: AudienceCountSchema },
+        shared: { type: "number" },
+        model: { type: "number" },
+      },
+      required: ["owners", "shared", "model"],
+    },
   },
-  required: ["count", "items"],
+  required: ["count", "items", "tally"],
 };
 
 const MutateOutputSchema = {

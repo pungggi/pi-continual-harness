@@ -108,7 +108,10 @@ const ItemSchema = Type.Object({
   importance: Type.Number(),
   active: Type.Boolean(),
   ownerModel: Type.String(),
-  audience: Type.Optional(StringEnum(AUDIENCE_VALUES)),
+  // Issue #51: REQUIRED on the output item — executeHarnessList always emits
+  // it, resolved through audienceOf (an absent field on a legacy item is
+  // reported as "model"), so a script never re-implements that rule.
+  audience: StringEnum(AUDIENCE_VALUES),
   scope: Type.Optional(StringEnum(["global", "project"])),
   project: Type.Optional(Type.String()),
   provenance: Type.Optional(
@@ -140,9 +143,24 @@ const ItemSchema = Type.Object({
   updatedAt: Type.Number(),
 });
 
+/** One owner's counts in the harness_list tally (issue #51). */
+const AudienceCountSchema = Type.Object({
+  shared: Type.Number(),
+  model: Type.Number(),
+});
+
+// The owners map is plain JSON Schema on purpose: TypeBox's
+// Type.Record(Type.String(), …) emits `patternProperties`, a keyword
+// pi-codemode's type renderer ignores — `additionalProperties` is what
+// becomes the index signature a script actually sees.
 const ListOutputSchema = Type.Object({
   count: Type.Number(),
   items: Type.Array(ItemSchema),
+  tally: Type.Object({
+    owners: { type: "object", additionalProperties: AudienceCountSchema },
+    shared: Type.Number(),
+    model: Type.Number(),
+  }),
 });
 
 const MutateOutputSchema = Type.Object({
@@ -335,6 +353,66 @@ describe("pi-schema tool-argument validation (pi 1.5)", () => {
       expect(r.errors[0]).toMatchObject({ path: `/deltas/0/audience`, keyword: "enum" });
     }
   });
+
+  // Issue #51: the whole-store tally rides along as data, and every item
+  // carries its audience. The OUTPUT schema is certified against the same
+  // validator as the arguments above — a `structuredContent` that does not
+  // match it would hand codemode scripts a shape their types deny.
+  it("harness_list outputSchema accepts the emitted structuredContent and rejects a missing tally (issue #51)", () => {
+    const output = compile(harnessListTool(stub).outputSchema as unknown as JsonSchema, {
+      coerce: true,
+    });
+    const item = {
+      id: "h_a",
+      kind: "memory",
+      content: "run the checks before every push",
+      evidence: "e",
+      importance: 0.5,
+      active: true,
+      ownerModel: "zai/glm-5.4",
+      audience: "model",
+      createdAt: 1,
+      updatedAt: 2,
+    };
+    const ok = output.parse({
+      count: 2,
+      items: [item, { ...item, id: "h_b", audience: "shared" }],
+      tally: {
+        // "" is the raw key of an orphan owner; a model key may contain a slash.
+        owners: { "zai/glm-5.4": { shared: 1, model: 1 }, "": { shared: 0, model: 1 } },
+        shared: 1,
+        model: 2,
+      },
+    });
+    if (!ok.ok) throw new Error(`expected acceptance: ${JSON.stringify(ok.errors)}`);
+
+    const expectReject = (input: unknown, path: string, keyword: string) => {
+      const r = output.parse(input);
+      if (r.ok) throw new Error(`expected rejection at ${path}`);
+      expect(r.errors[0]).toMatchObject({ path, keyword });
+    };
+    const withTally = {
+      count: 1,
+      items: [item],
+      tally: { owners: { "zai/glm-5.4": { shared: 0, model: 1 } }, shared: 0, model: 1 },
+    };
+    expectReject({ count: 0, items: [] }, "/tally", "required");
+    expectReject(
+      { ...withTally, items: [{ ...item, audience: undefined }] },
+      "/items/0/audience",
+      "required",
+    );
+    expectReject(
+      { ...withTally, items: [{ ...item, audience: "everyone" }] },
+      "/items/0/audience",
+      "enum",
+    );
+    expectReject(
+      { ...withTally, tally: { ...withTally.tally, owners: { x: { shared: 1 } } } },
+      "/tally/owners/x/model",
+      "required",
+    );
+  });
 });
 
 // Prompt cost (2026-12-19): Pi declares { name, description, parameters } of
@@ -359,7 +437,9 @@ describe("prompt cost of the model-facing tools", () => {
   // 754 and 148). Issue #51 added `audience` to the create/update shapes:
   // harness_mutate measured 712 on 2026-12-20 (+75), so its ceiling rose from
   // 670 to 730 (owner decision, docs/PLAN-cross-model.md §7); harness_list
-  // gained an optional output field and stayed at 120. The ceilings leave
+  // gained an optional output field and stayed at 120. (An outputSchema is
+  // not declared per request — issue #51's `tally` and the required
+  // `audience` on output items cost nothing here.) The ceilings leave
   // ~5 % headroom; wording that costs more must raise a number here on
   // purpose — or cut elsewhere first.
   const CEILING = { harness_mutate: 730, harness_list: 130 } as const;

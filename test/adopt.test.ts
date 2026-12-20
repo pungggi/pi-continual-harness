@@ -107,6 +107,15 @@ describe("buildAdoptPrompt — pure steering builder", () => {
     expect(msg).toContain('project "relay"');
     expect(msg).toContain("evidence: review #42");
     expect(msg).toContain("evidence: saw it twice");
+    // Since issue #51 the shared listing names the owner on every line (the
+    // fixtures are orphans) and would mark a shared item before it. Adopt
+    // lists the RAW importance (verbatim copy), so 0.5 prints unrounded.
+    expect(msg).toContain(
+      "1. [h_src1] (prompt, importance 0.62, global, model (orphan)) prefer splice-free rewrites",
+    );
+    expect(msg).toContain(
+      '2. [h_src2] (memory, importance 0.5, project "relay", model (orphan)) PS7 path quirk',
+    );
   });
 
   it("steers generalizes-vs-stays with ONE harness_mutate create batch (copy, stamped, annotated)", () => {

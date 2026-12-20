@@ -24,11 +24,25 @@ import {
 } from "./schemas.js";
 import { applyDeltas, getActiveModelKey, getState, listItems, makePersist } from "./store.js";
 import type { PersistFn } from "./store.js";
-import { supportSummary, tally } from "./list.js";
+import { audienceOf, isVisibleTo, type VisibilityOptions } from "./audience.js";
+import { ownerTally, supportSummary, tally, tallyAudience, type AudienceTally } from "./list.js";
 import { DEFAULT_CROSS_MODEL, loadConfig } from "./config.js";
-import type { AppliedDelta, ComponentKind, Delta, MutationAudit, MutationOp } from "./types.js";
+import type {
+  AppliedDelta,
+  ComponentKind,
+  Delta,
+  HarnessItem,
+  MutationAudit,
+  MutationOp,
+} from "./types.js";
 
 export type { HarnessListParams, HarnessMutateParams };
+
+/** The one sentence harness_list adds to an empty model view (issue #51). It
+ *  replaces the dead end "No items for model X" used to be: the store is not
+ *  read-only from here, and visibility is a field, not a wall. */
+const CROSS_MODEL_POINTER =
+  'Items of other models can still be updated or deleted from this model; a lesson that holds for every model can be given audience "shared" to inject it here.';
 
 export function registerTools(pi: ExtensionAPI): void {
   pi.registerTool(harnessListTool(async (_toolCallId, params) => executeHarnessList(params)));
@@ -171,34 +185,64 @@ export function groundingWarning(evidence: string): string | undefined {
   );
 }
 
+/** The `shared, ` segment of a harness_list row's parenthetical (issue #51):
+ *  present only for a shared item, right before `model <owner>` — the same
+ *  spot the /harness list -f row and the steering-prompt listing use. */
+function audienceChip(i: HarnessItem): string {
+  return audienceOf(i) === "shared" ? "shared, " : "";
+}
+
+/** The trailing `Tally:` line of a non-empty harness_list result (issue #51):
+ *  `Tally: a/x (12: 9 shared, 3 model), b/y (4: 4 model) — audience: 9 shared, 7 model.`
+ *  It is computed over the WHOLE store, not the listed view: the view is what
+ *  this model injects, the tally is where the store's knowledge lives — which
+ *  models hold it, and how much of it is already shared. An owner the view
+ *  hides is exactly the one the agent needs to know about before deciding
+ *  what to mark shared. */
+function tallyLine(counts: AudienceTally): string {
+  const owners = [...counts.owners].map(([key, count]) => ownerTally(key, count));
+  return `Tally: ${owners.join(", ")} — audience: ${counts.shared} shared, ${counts.model} model.`;
+}
+
 /** harness_list execute: list items, optionally filtered. */
 export async function executeHarnessList(
   params: HarnessListParams,
 ): Promise<AgentToolResult<unknown>> {
   const kind = params.kind as ComponentKind | undefined;
   const modelFilter = params.model as string | undefined;
-  // Default scope = the active model's items (what gets injected this turn).
-  // "*" = every model; an explicit id = that model. When no active model is
-  // known (no turn started) and no filter is given, return all so the agent
-  // is never silently shown an empty store during setup.
-  const ownerKey = modelFilter === "*" ? undefined : (modelFilter ?? getActiveModelKey());
+  // Cross-model policy (issue #51) from the cached config — the same read as
+  // harness_mutate, so one config key switches both tools together. With it
+  // OFF every item reads as model-bound: the pre-0.26 listing, whole.
+  const config = await loadConfig();
+  const visibility: VisibilityOptions = {
+    crossModel: (config.crossModel ?? DEFAULT_CROSS_MODEL).enabled,
+  };
+  // The VIEW key decides what the listing shows, through the one audience
+  // rule (isVisibleTo): the shared items plus the key's own, active and
+  // inactive alike. Default = the active model's view (what gets injected
+  // this turn); "*" = every model; an explicit id = that model's view. When no
+  // active model is known (no turn started) and no filter is given, return
+  // all so the agent is never silently shown an empty store during setup.
+  const viewKey =
+    modelFilter === undefined ? getActiveModelKey() : modelFilter === "*" ? undefined : modelFilter;
   let items = listItems(kind);
-  if (ownerKey !== undefined) items = items.filter((i) => i.ownerModel === ownerKey);
+  if (viewKey !== undefined) items = items.filter((i) => isVisibleTo(i, viewKey, visibility));
+  const counts = tallyAudience(listItems());
   return {
     content: [
       {
         type: "text",
         text:
           items.length === 0
-            ? emptyListMessage(kind, ownerKey)
-            : items
+            ? emptyListMessage(kind, viewKey, visibility)
+            : `${items
                 .map((i) => {
                   // Same support line as /harness list -f: feedback signals the
                   // agent should see when grounding its next deltas.
                   const sup = supportSummary(i.support);
-                  return `[${i.id}] (${i.kind}, importance ${i.importance.toFixed(2)}, ${i.active ? "active" : "inactive"}, model ${i.ownerModel || "(orphan)"}) ${i.content}\n  evidence: ${i.evidence}${i.check ? `\n  check: ${i.check}` : ""}${sup ? `\n  ${sup}` : ""}`;
+                  return `[${i.id}] (${i.kind}, importance ${i.importance.toFixed(2)}, ${i.active ? "active" : "inactive"}, ${audienceChip(i)}model ${i.ownerModel || "(orphan)"}) ${i.content}\n  evidence: ${i.evidence}${i.check ? `\n  check: ${i.check}` : ""}${sup ? `\n  ${sup}` : ""}`;
                 })
-                .join("\n"),
+                .join("\n")}\n${tallyLine(counts)}`,
       },
     ],
     details: { count: items.length, items },
@@ -212,6 +256,9 @@ export async function executeHarnessList(
         importance: i.importance,
         active: i.active,
         ownerModel: i.ownerModel,
+        // Always present (audienceOf resolves an absent field to "model"), so
+        // a script never has to re-implement the absent-means-model rule.
+        audience: audienceOf(i),
         ...(i.scope ? { scope: i.scope } : {}),
         ...(i.project ? { project: i.project } : {}),
         ...(i.support ? { support: i.support } : {}),
@@ -219,6 +266,18 @@ export async function executeHarnessList(
         createdAt: i.createdAt,
         updatedAt: i.updatedAt,
       })),
+      // Whole-store tally, the `Tally:` line as data. Owner keys are the raw
+      // ownerModel ("" = orphan), so a script can look an item's owner up.
+      tally: {
+        owners: Object.fromEntries(
+          [...counts.owners].map(([key, count]) => [
+            key,
+            { shared: count.shared, model: count.model },
+          ]),
+        ),
+        shared: counts.shared,
+        model: counts.model,
+      },
     },
   };
 }
@@ -367,8 +426,17 @@ export async function executeHarnessMutate(
  *  filter matched nothing. Each case gets its own actionable explanation,
  *  attributed from what the store actually holds — a kind miss for a model
  *  that owns items is never misdiagnosed as model isolation, and the
- *  model:"*" pointer only appears when it would actually surface something. */
-function emptyListMessage(kind: ComponentKind | undefined, ownerKey: string | undefined): string {
+ *  model:"*" pointer only appears when it would actually surface something.
+ *
+ *  `ownerKey` is the view the listing was filtered to (undefined = none) and
+ *  `visibility` the cross-model switch the filter ran under (issue #51):
+ *  "what this model sees" is the same isVisibleTo rule, so a shared item
+ *  counts for its view here exactly as it does in the rows. */
+function emptyListMessage(
+  kind: ComponentKind | undefined,
+  ownerKey: string | undefined,
+  visibility: VisibilityOptions,
+): string {
   const all = listItems();
   if (all.length === 0) {
     return (
@@ -379,9 +447,9 @@ function emptyListMessage(kind: ComponentKind | undefined, ownerKey: string | un
     );
   }
   if (ownerKey !== undefined) {
-    const owned = all.filter((i) => i.ownerModel === ownerKey);
-    if (owned.length === 0) {
-      // Model isolation is the whole story: the active model owns nothing.
+    const visible = all.filter((i) => isVisibleTo(i, ownerKey, visibility));
+    if (visible.length === 0) {
+      // Model isolation is the whole story: this model sees nothing at all.
       const parts = [
         `No items for model ${ownerKey}. The store holds ${all.length} item(s), owned by: ` +
           `${tally(all, (i) => i.ownerModel || "(orphan)")}.`,
@@ -404,15 +472,24 @@ function emptyListMessage(kind: ComponentKind | undefined, ownerKey: string | un
       } else {
         parts.push(`Re-run with model:"*" to list every model's items.`);
       }
+      // Since issue #51 an empty view is no longer a dead end (cross-model
+      // items ON): the other models' items are maintainable from here, and a
+      // lesson that holds for every model can be made visible by audience.
+      // OFF, the pre-0.26 wording stands unchanged — neither half is true
+      // then (strict ownership, audience stripped at the boundary).
+      if (visibility.crossModel !== false) parts.push(CROSS_MODEL_POINTER);
       return parts.join(" ");
     }
-    // The model owns items, so only a kind filter can have emptied the result
-    // (an unfiltered owner view of a non-empty `owned` is never empty).
+    // The model sees items, so only a kind filter can have emptied the result
+    // (an unfiltered view of a non-empty `visible` is never empty). Counted
+    // over what it SEES — shared items included, they are not its property.
     const kindElsewhere =
-      kind !== undefined ? all.filter((i) => i.kind === kind && i.ownerModel !== ownerKey) : [];
+      kind !== undefined
+        ? all.filter((i) => i.kind === kind && !isVisibleTo(i, ownerKey, visibility))
+        : [];
     return (
-      `No ${kind} items for model ${ownerKey}; it owns ${owned.length} item(s) in other kinds: ` +
-      `${tally(owned, (i) => i.kind)}.` +
+      `No ${kind} items for model ${ownerKey}; it sees ${visible.length} item(s) in other kinds: ` +
+      `${tally(visible, (i) => i.kind)}.` +
       (kindElsewhere.length > 0
         ? ` (${kindElsewhere.length} ${kind} item(s) exist for other models — re-run with model:"*" to see them.)`
         : "")
