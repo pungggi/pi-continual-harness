@@ -106,7 +106,8 @@ follows [PLAN-dedupe-merge.md](PLAN-dedupe-merge.md). Target release: 0.26.0
 
 `crossModel.modelGroups: { "glm": ["zai/glm-5.3", "zai/glm-5.3-flash", "zai/glm-5.4"] }`
 makes a `model` item inject for its whole group. No data migration is needed.
-Deferred: it also changes `/harness adopt` and the dedupe key.
+Deferred: it also changes `/harness adopt` and the dedupe key. Decided and
+implemented in the second PR: see [§11](#11-pr-2-model-groups-option-b).
 
 ## 9. Test plan
 
@@ -148,3 +149,103 @@ Acceptance list:
 
 Docs: README "Model binding" (heading kept), MANUAL, CONFIG.md, ROADMAP Phase
 15, CHANGELOG `[Unreleased]`, `harness.schema.json`.
+
+## 11. PR 2: model groups (Option B)
+
+Status: decided 2026-12-20, implemented in the second PR on #51. The issue
+names the mechanism and leaves the details open. These are the decisions,
+taken inside the data model of PR 1.
+
+```json
+"crossModel": {
+  "enabled": true,
+  "defaultAudience": "model",
+  "modelGroups": { "glm": ["zai/glm-5.3", "zai/glm-5.3-flash", "zai/glm-5.4"] }
+}
+```
+
+### Decisions
+
+1. **The group is the effective binding key; the data stays as it is.**
+   `ownerModel` keeps naming the exact creator and nothing is migrated. The
+   *effective key* of a model is `group:<id>` when it is a member, else its
+   own key. A `model` item is injected for, and maintainable from, every
+   model whose effective key equals its owner's. Why: deleting the group from
+   the config restores the exact isolation, the audit and `/tree` keep
+   naming the creator, and the durable files do not change. One limit: a
+   dedupe merge run inside the group (decision 2 recommends it) is a real
+   mutation, one audited entry that `/tree` covers.
+2. **Items from before the group widen automatically.** A `model` item of a
+   member is injected under the whole group as soon as the group is
+   configured. Consequence: per-model copies that earlier `/harness adopt`
+   runs left behind now render together. The dedupe proposer merges them
+   (decision 5), and `/harness status` points at them through the new
+   `group-duplicates` hint.
+3. **Isolation stays where it was.** `shared` items still reach every model.
+   An ungrouped model sees its own items and the `shared` ones only. Two
+   groups do not see each other's `model` items.
+4. **A model belongs to one group; an overlap merges the groups.** A key
+   listed in two groups joins them transitively, and the group declared
+   first names the merged group. Why: every pairing the config declares then
+   holds. First-wins, or dropping the block, would silently ignore a line the
+   owner wrote. "Declared first" is JavaScript property order (an id that is
+   a plain integer enumerates before every other id); such ids stay
+   accepted, only the name of a merged group follows that order. Session
+   start warns once about a merge, because an overlap is rarely intended.
+   Validation is defensive like every block: blank ids, non-string
+   members and groups with fewer than two members are dropped, and a
+   non-object means no groups at all. The resolver is idempotent (an already
+   resolved block comes back unchanged).
+5. **`/harness adopt` and dedupe work per effective key.**
+   - **Adopt**: a source inside the adopter's group is refused with a message
+     that names the group. "Already owned" means a VERBATIM copy owned by
+     ANY member: it is filtered before the prompt. A reworded copy is the
+     prompt's job (it asks the agent to skip a lesson the group holds in
+     other words) and then the dedupe's. Copies from outside are stamped to
+     the active model as before.
+   - **Dedupe**: `model` items pool per effective key, so a group holds one
+     copy of a lesson. The calibration corpus uses the same pool.
+6. **`crossModel.enabled: false` ignores groups.** The kill switch stays whole.
+7. **Groups hold binding keys, resolved after `virtualBinding`.** Under
+   `"virtual"` a router is its own key, so put the router id in the group;
+   under `"physical"` put the routed models.
+8. **Read surfaces.**
+   - **`harness_list`**: the view of a member is the group's view. The
+     `Tally:` line gains one `groups:` segment, appended last, and
+     `structuredContent.tally` a `groups` map (id to members). Rows are
+     unchanged.
+   - **`/harness list`**: the header gains the same `groups:` segment, and `-f`
+     rows name the group of a `model` item (a `shared` item names none).
+   - **`/harness status`**: a `Groups:` line (the members, and how many
+     model-bound items the group holds as one harness), and the
+     `Visible to` line names the group and splits `own` from `group`. The
+     `share-backlog` hint counts harnesses (effective keys), not models, and
+     a `group-duplicates` hint points at lessons a group holds twice.
+9. **No tool parameter is added.** The ceilings stay: `harness_mutate` 730,
+   `harness_list` 130. The `harness_list` result grows by the `groups:`
+   segment only while groups are configured: about 18 tokens for the issue's
+   group, 26 for two groups.
+
+Not changed on purpose:
+
+- **The `/refine` audience rule**: a create without `audience` already lands
+  in the group.
+- **Orphan adoption**: the first member to make contact adopts, for the whole
+  group.
+- **The durable format and `/harness push-mem --model`**: both keep the raw
+  owner, and the command is a manual one.
+
+### Tests
+
+- **`test/model-groups.test.ts`**: `effectiveKey`, `isVisibleTo` and
+  `duplicateKey` under groups; `normalizeModelGroups` (validation, transitive
+  merge) and `normalizeCrossModel`; `harness.schema.json`.
+- **`test/model-groups-inject.test.ts`**: the four models of the issue (three
+  grouped, `cheapestinference/deepseek-v4.1-flash` ungrouped) through the
+  pure render and the registered handlers; isolation between two groups and
+  to the ungrouped model; undo by removing the config; `harness_list`,
+  `/harness list`, `/harness status`.
+- **`test/model-groups-adopt-dedupe.test.ts`**: the adopt guard and the
+  group-wide "already owned" filter; dedupe per effective key (planner,
+  proposer, corpus); the lessons digest and the outcome loop; the share
+  prompt; the kill switch.

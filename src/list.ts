@@ -21,7 +21,7 @@
 // share (harness_list's `Tally:` line and structuredContent, /harness status),
 // so the three cannot drift apart.
 
-import { audienceOf } from "./audience.js";
+import { audienceOf, groupOf, type ModelGroups } from "./audience.js";
 import type { Audience, ComponentKind, HarnessItem, SupportInfo } from "./types.js";
 
 /** `--scope` values for /harness list. `undefined` (no flag) = the session's
@@ -48,6 +48,11 @@ export interface ListOptions {
    *  segment — the same gate that hides the injected block's marker, so one
    *  knob controls the whole trust-boundary presentation. */
   markUnverified?: boolean;
+  /** The resolved `crossModel.modelGroups` (issue #51, part 2). While model
+   *  groups are configured the header names them (the `groups:` segment) and
+   *  a `-f` row names the group of a grouped owner. Absent, or a block with
+   *  no groups: every line is byte-identical to before. */
+  groups?: ModelGroups | undefined;
 }
 
 /** Default char cap for one-line previews (menu rows, notifications). */
@@ -114,6 +119,20 @@ export function audienceClasses(c: AudienceCount): string {
 export function ownerTally(key: string, count: AudienceCount): string {
   const classes = audienceClasses(count);
   return `${key || "(orphan)"} (${count.shared + count.model}${classes ? `: ${classes}` : ""})`;
+}
+
+/** The `groups:` segment the read surfaces add while model groups are
+ *  configured (issue #51, part 2), WITHOUT its leading separator:
+ *  `groups: glm (zai/glm-5.3, zai/glm-5.3-flash, zai/glm-5.4), kimi (a, b)`.
+ *  One segment names every group with its members, in config order, so a
+ *  reader knows which owners in the tally share ONE harness of `model`
+ *  items: those items are injected under every member, and a copy would
+ *  repeat them. An empty string without groups, so the `/harness list`
+ *  header and harness_list's `Tally:` line stay byte-identical to before.
+ *  Lives here because both read surfaces render through this module. */
+export function groupsSegment(groups: ModelGroups | undefined): string {
+  const listed = [...(groups?.groups ?? [])].map(([id, g]) => `${id} (${g.members.join(", ")})`);
+  return listed.length > 0 ? `groups: ${listed.join(", ")}` : "";
 }
 
 /** True when an item belongs to the durable layer(s) the options select. */
@@ -186,15 +205,21 @@ export function supportSummary(s?: SupportInfo): string | undefined {
 }
 
 /** Full row (`-f`): the harness_list rendering, scope-aware — the same
- *  parenthetical the split/adopt prompts use, plus the evidence line. The
- *  trust segment follows the same `markUnverified` gate as the chip. */
+ *  parenthetical the split/adopt prompts use, plus the evidence line. Since
+ *  issue #51, part 2 the row of a MODEL item whose owner is grouped also names
+ *  the GROUP (`group glm`, right after the owner): the owner says who wrote
+ *  the item, the group says which models inject it. A `shared` item injects
+ *  under every model whatever its owner, so it names no group. The trust
+ *  segment follows the same `markUnverified` gate as the chip. */
 function fullRow(i: HarnessItem, opts: ListOptions): string {
+  const group = audienceOf(i) === "shared" ? undefined : groupOf(i.ownerModel, opts.groups);
   const bits = [
     i.kind,
     `importance ${i.importance.toFixed(2)}`,
     i.active ? "active" : "inactive",
     ...(audienceOf(i) === "shared" ? ["shared"] : []),
     `model ${i.ownerModel || "(orphan)"}`,
+    ...(group ? [`group ${group}`] : []),
     i.scope === "project" ? `project "${i.project ?? ""}"` : "global",
     ...(opts.markUnverified !== false && i.provenance === "agent"
       ? ["agent-authored (unverified)"]
@@ -261,6 +286,8 @@ function audienceSummary(items: HarnessItem[], shownIds: Set<string>): string {
  *  result (the emptyListMessage lesson: never collapse the two). Pure. */
 export function renderListReport(items: HarnessItem[], opts: ListOptions): string {
   const shown = selectListItems(items, opts);
+  // Only a block that resolved to at least one group changes the report.
+  const groups = opts.groups?.groups.size ? opts.groups : undefined;
   const header =
     `Harness list: ${shown.length} item(s) — ${scopeDescription(opts)}` +
     (opts.kind ? `, kind ${opts.kind}` : "") +
@@ -272,6 +299,10 @@ export function renderListReport(items: HarnessItem[], opts: ListOptions): strin
     // non-empty result — on an empty one the guidance below already says what
     // the store holds instead.
     (shown.length > 0 ? audienceSummary(items, new Set(shown.map((i) => i.id))) : "") +
+    // The configured model groups (issue #51, part 2), on every result: they
+    // describe the store, not the filter, so they ride along with an empty
+    // filter result too. Nothing at all without groups.
+    (groups ? ` — ${groupsSegment(groups)}` : "") +
     ` (${opts.full ? "full text" : "compact; -f for full text"}).`;
   // The default view hides foreign-project items on purpose (they are not
   // this session's layers) — say so instead of letting them look missing.

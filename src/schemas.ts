@@ -210,6 +210,10 @@ const AudienceCountSchema = {
 // text's trailing `Tally:` line). The owners map uses `additionalProperties`
 // rather than TypeBox Record's `patternProperties` on purpose: pi-codemode
 // renders the former as an index signature and silently drops the latter.
+// `groups` (issue #51, part 2) is the configured model groups, id → member
+// keys; optional because the tool emits it only while groups are configured.
+// An outputSchema is not declared per request, so neither field costs prompt
+// tokens.
 const ListOutputSchema = {
   type: "object",
   properties: {
@@ -219,6 +223,10 @@ const ListOutputSchema = {
       type: "object",
       properties: {
         owners: { type: "object", additionalProperties: AudienceCountSchema },
+        groups: {
+          type: "object",
+          additionalProperties: { type: "array", items: { type: "string" } },
+        },
         shared: { type: "number" },
         model: { type: "number" },
       },

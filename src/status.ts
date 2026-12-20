@@ -16,10 +16,19 @@
 // total and per owner, and annotates the active model with what it is
 // INJECTED (visible), not merely what it owns — the same isVisibleTo rule as
 // injection, harness_list and the lessons digest.
+//
+// Model groups (issue #51, part 2): while `crossModel.modelGroups` configures
+// groups, the report lists them (`groups`: members, merged ids, and how many
+// model-bound items the group holds as ONE harness), the active-model band
+// names the model's group and splits what it is injected into own vs. the
+// other members' items, and two hints follow the groups: `share-backlog`
+// counts harnesses (effective keys) instead of models, and `group-duplicates`
+// points at lessons a group holds more than once.
 
 import { classifyTransition, parseDedupeDelete, walkAuditTrail } from "./corpus.js";
-import { audienceOf, isVisibleTo } from "./audience.js";
-import { DEFAULT_CROSS_MODEL, DEFAULT_REF_BUMP, type HarnessConfig } from "./config.js";
+import { audienceOf, effectiveKey, groupOf, isVisibleTo, visibilityOf } from "./audience.js";
+import { DEFAULT_REF_BUMP, type HarnessConfig } from "./config.js";
+import { DEFAULT_DEDUPE, planDedupePairs } from "./proposer.js";
 import { isOnTrial } from "./decay.js";
 import { autoRunnable } from "./checks.js";
 import type { InjectionStats } from "./inject.js";
@@ -196,17 +205,42 @@ export interface StatusReport {
   /** Active-model annotation: what the model is INJECTED and how many
    *  distinct owners hold the store. */
   model: {
-    /** Active items visible to the model (shared + its own), under the
-     *  `crossModel.enabled` switch. Without a model key: every active item. */
+    /** Active items visible to the model (shared + the model-bound ones of
+     *  its effective key), under the `crossModel.enabled` switch. Without a
+     *  model key: every active item. Always `shared + own`. */
     visible: number;
     /** The shared share of `visible`. */
     shared: number;
-    /** `visible − shared`: the model's own model-bound items. */
+    /** `visible − shared`: the model-bound items the model is injected.
+     *  Exactly its own outside a group; inside one, `group.siblings` of them
+     *  belong to the other members. */
     own: number;
+    /** Present when the active model belongs to a configured model group
+     *  (issue #51, part 2). */
+    group?: {
+      id: string;
+      /** The part of `own` owned by the OTHER members: injected here
+       *  through the group, and fixable from here like any item. */
+      siblings: number;
+    };
     /** Distinct owners of active items (orphans excluded). */
     models: number;
     key?: string;
   };
+  /** The configured model groups (issue #51, part 2), in config order.
+   *  Present only while `crossModel.modelGroups` resolves to at least one
+   *  group and the switch is on: the groups are part of the cross-model
+   *  feature, and off means the pre-0.26 isolation, whole. */
+  groups?: Array<{
+    id: string;
+    /** Member binding keys, in config order. */
+    members: string[];
+    /** Ids merged into this group (a model was listed in more than one). */
+    merged: string[];
+    /** Active model-bound items owned by the members: the ONE harness the
+     *  group holds. Shared items are not counted: they are nobody's. */
+    model: number;
+  }>;
   /** Whole-store audit-trail impact (band 1). */
   impact: ImpactCounts;
   /** Events and direct-apply ops attributed to the active model's items,
@@ -290,20 +324,58 @@ function applicableHints(
       text: "`/harness split` classifies items global vs project in one audited batch",
     });
   }
-  // Cross-model items (issue #51): knowledge is SPLIT when several models
+  // Cross-model items (issue #51): knowledge is SPLIT when several harnesses
   // hold model-bound lessons and nothing is shared yet — the very situation
-  // the feature exists for, and invisible in the counts above (each model's
-  // harness looks complete on its own). `/harness share` is the reviewable
-  // way out. Orphans are left out of both numbers: they belong to no model
-  // until adopted. Silent once anything is shared (the habit is established)
-  // and whenever the feature is off (there is nothing to share then).
+  // the feature exists for, and invisible in the counts above (each harness
+  // looks complete on its own). `/harness share` is the reviewable way out.
+  // A harness is an EFFECTIVE key (audience.effectiveKey): under model groups
+  // (part 2) the models of one group already share everything model-bound, so
+  // they are one harness and not a split — the hint counts keys, not models.
+  // Orphans are left out of both numbers: they belong to no model until
+  // adopted. Silent once anything is shared (the habit is established) and
+  // whenever the feature is off (there is nothing to share then).
+  const groups = visibilityOf(config.crossModel).modelGroups;
   if (config.crossModel?.enabled !== false) {
     const bound = active.filter((i) => audienceOf(i) === "model" && i.ownerModel);
-    const models = new Set(bound.map((i) => i.ownerModel)).size;
-    if (models >= 2 && !active.some((i) => audienceOf(i) === "shared")) {
+    const harnesses = new Set(bound.map((i) => effectiveKey(i.ownerModel, groups))).size;
+    if (harnesses >= 2 && !active.some((i) => audienceOf(i) === "shared")) {
       hints.push({
         id: "share-backlog",
-        text: `${bound.length} model-bound item(s) from ${models} model(s) and nothing shared yet: \`/harness share\` marks the model-agnostic ones shared so every model injects them`,
+        text: `${bound.length} model-bound item(s) from ${harnesses} ${groups ? "separate harness(es)" : "model(s)"} and nothing shared yet: \`/harness share\` marks the model-agnostic ones shared so every model injects them`,
+      });
+    }
+  }
+  // Model groups (issue #51, part 2): a group is meant to hold each lesson
+  // ONCE, but items that predate the group (per-model copies of earlier
+  // `/harness adopt` runs) and lessons two members learned apart now render
+  // together in every member's block. Only the dedupe planner can tell a real
+  // repeat from two distinct notes, so ask IT — the same pool the proposer
+  // uses — and count the items it would merge into ANOTHER member's item.
+  // Silent without groups and once the group is clean. The cost is one dedupe
+  // pass over the grouped model-bound items: the same work a
+  // `/refine --proposer dedupe` does, for a manual command.
+  if (groups) {
+    const grouped = active.filter(
+      (i) => audienceOf(i) === "model" && groupOf(i.ownerModel, groups) !== undefined,
+    );
+    const repeats = planDedupePairs(
+      { items: grouped },
+      {
+        ...DEFAULT_DEDUPE,
+        ...config.dedupe,
+        // The switch rides along EXPLICITLY (the kill switch wins), so the
+        // planner's options match the dedupe proposer's. The groups above
+        // only ever exist while the switch is on, so this is `true` today;
+        // stated anyway, a later change to visibilityOf could not let a
+        // hand-built block pool across models under a disabled feature.
+        crossModel: config.crossModel?.enabled,
+        modelGroups: groups,
+      },
+    ).flatMap((g) => g.absorbed.filter((a) => a.dup.ownerModel !== g.keeper.ownerModel)).length;
+    if (repeats > 0) {
+      hints.push({
+        id: "group-duplicates",
+        text: `${repeats} model-bound item(s) repeat a lesson another model of their group already holds: \`/refine --proposer dedupe\` merges them so the group holds each lesson once`,
       });
     }
   }
@@ -356,15 +428,28 @@ export function buildStatusReport(
   const scopeProject = active.filter((i) => i.scope === "project").length;
   const withCheck = active.filter((i) => i.check);
   const ownerKeys = [...new Set(active.map((i) => i.ownerModel).filter(Boolean))];
-  // What the active model is INJECTED (issue #51): the shared items plus its
-  // own, through the one audience rule and under the config's cross-model
-  // switch — never a bare owner equality, or the status would disagree with
-  // the block the next request actually carries. No model key → all active.
-  const crossModel = opts.config.crossModel?.enabled ?? DEFAULT_CROSS_MODEL.enabled;
+  // What the active model is INJECTED (issue #51): the shared items plus the
+  // model-bound ones of its EFFECTIVE key — its own, and under model groups
+  // (part 2) every member's — through the one audience rule (audience.ts) and
+  // under the config's cross-model switch: never a bare owner equality, or
+  // the status would disagree with the block the next request actually
+  // carries. No model key → all active. The groups are the ones the same
+  // conversion passed: none while the switch is off, whatever a hand-built
+  // block carries.
+  const visibility = visibilityOf(opts.config.crossModel);
+  const groups = visibility.modelGroups;
   const visible = opts.modelKey
-    ? active.filter((i) => isVisibleTo(i, opts.modelKey, { crossModel }))
+    ? active.filter((i) => isVisibleTo(i, opts.modelKey, visibility))
     : active;
   const sharedVisible = visible.filter((i) => audienceOf(i) === "shared").length;
+  const own = visible.length - sharedVisible;
+  // The active model's group (issue #51, part 2): what `own` owes to the
+  // OTHER members — items it is injected, and may fix, through the group.
+  const activeGroup = opts.modelKey ? groupOf(opts.modelKey, groups) : undefined;
+  const siblings =
+    activeGroup === undefined
+      ? 0
+      : visible.filter((i) => audienceOf(i) === "model" && i.ownerModel !== opts.modelKey).length;
   // Audience band: the whole active store by class, and per owner (total
   // desc, then key asc — a plain comparison, deterministic across locales).
   const audience = tallyAudience(active);
@@ -386,10 +471,25 @@ export function buildStatusReport(
     scopeProject,
     audience: { shared: audience.shared, model: audience.model },
     owners,
+    // Model groups (issue #51, part 2): one entry per configured group, with
+    // the model-bound items the members own — the one harness the group is.
+    ...(groups
+      ? {
+          groups: [...groups.groups].map(([id, g]) => ({
+            id,
+            members: [...g.members],
+            merged: [...g.merged],
+            model: active.filter(
+              (i) => audienceOf(i) === "model" && groupOf(i.ownerModel, groups) === id,
+            ).length,
+          })),
+        }
+      : {}),
     model: {
       visible: visible.length,
       shared: sharedVisible,
-      own: visible.length - sharedVisible,
+      own,
+      ...(activeGroup === undefined ? {} : { group: { id: activeGroup, siblings } }),
       models: ownerKeys.length,
       ...(opts.modelKey ? { key: opts.modelKey } : {}),
     },
@@ -452,10 +552,30 @@ export function renderStatusReport(
   if (r.owners.length > 0) {
     lines.push(`Owners: ${r.owners.map((o) => ownerTally(o.key, o)).join(", ")}.`);
   }
+  // Model groups (issue #51, part 2): the groups the config resolved to —
+  // members, a merged id when two declared groups shared a model (so an
+  // overlap is never silently folded away), and the size of the one harness
+  // each group holds. Only while groups are configured.
+  if (r.groups && r.groups.length > 0) {
+    const groups = r.groups.map(
+      (g) =>
+        `${g.id} (${g.members.join(", ")}) holds ${g.model} model-bound item(s) as one harness` +
+        (g.merged.length > 0
+          ? ` (includes ${g.merged.map((m) => `"${m}"`).join(", ")}: a model is listed in more than one of them)`
+          : ""),
+    );
+    lines.push(`Groups: ${groups.join("; ")}.`);
+  }
   // What the active model is INJECTED — not just what it owns (issue #51).
+  // A model in a group (part 2) is told so, and its model-bound share is
+  // split into its own items and the other members': the latter are injected
+  // here and fixable from here. An ungrouped model reads exactly as before.
   if (r.model.key) {
+    const g = r.model.group;
     lines.push(
-      `Visible to [${r.model.key}]: ${r.model.visible} active (${r.model.shared} shared + ${r.model.own} own) across ${r.model.models} model(s).`,
+      g
+        ? `Visible to [${r.model.key}] in group ${g.id}: ${r.model.visible} active (${r.model.shared} shared + ${r.model.own - g.siblings} own + ${g.siblings} group) across ${r.model.models} model(s).`
+        : `Visible to [${r.model.key}]: ${r.model.visible} active (${r.model.shared} shared + ${r.model.own} own) across ${r.model.models} model(s).`,
     );
   }
   if (r.zeroState) lines.push(...r.zeroState);

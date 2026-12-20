@@ -244,7 +244,7 @@ schemas (the same pattern pi ≥ 1.2 ships for its own `settings.json` /
 | `checks` | off, 20s / 10 per run | Opt-in deterministic checks: at `/refine`, run **trusted** items' `check` commands and record pass/fail as support ([below](#deterministic-checks-prose--code-graduation)). Agent-authored checks never auto-run — `/harness check [id]` runs any item explicitly. |
 | `issueProposer` | no known targets, hint on | Cross-package issue proposer: `repos` maps package names to GitHub `owner/repo` for `/harness propose-issue`; `refineHint` adds the cross-package section to the `/refine` prompt ([below](#cross-package-issue-proposer-ask-first)). Asking before filing is the invariant, not a setting. |
 | `classifier` | `model` unset, `auto: true` | Classifier enabling classifier-confirmed dedupe + the auto-refine gate. With `auto` (default), an unset `model` auto-resolves the hosted `github-copilot/microsoft-decision-1` on pi ≥ 1.5.1 with Copilot auth; set `model` to pin any classifier, or `auto: false` to require it. |
-| `crossModel` | on, default audience `"model"` | Cross-model items (0.26.0): `shared` items inject under every model and any model can maintain any item, audited. `enabled: false` restores strict per-model isolation; `defaultAudience` is the audience of a create that omits it ([below](#model-binding-per-model-isolation)). |
+| `crossModel` | on, default audience `"model"`, no groups | Cross-model items (0.26.0): `shared` items inject under every model and any model can maintain any item, audited. `enabled: false` restores strict per-model isolation; `defaultAudience` is the audience of a create that omits it ([below](#model-binding-per-model-isolation)). `modelGroups` lets models share one harness of `model` items ([Model groups](#model-groups)). |
 | `virtualBinding` | `"virtual"` | Model-binding key for router (virtual) models; `"physical"` keys by the routed model. |
 
 The package's autonomous paths (`autoImport`, `autoRefine`, `outcomeImportance`,
@@ -429,7 +429,8 @@ injected for; the owner records who wrote it, never who may edit it.
 Binding is still at the *exact* model id (not family or vendor): a new
 version id inherits nothing but the shared items. The difference since
 0.26.0 is that a lesson can be declared general on purpose. Before that every
-item was bound to its owner alone.
+item was bound to its owner alone. To let ids share a harness, put them in a
+model group (see [Model groups](#model-groups) below).
 
 How the binding is set and respected:
 
@@ -523,7 +524,10 @@ How the binding is set and respected:
   create-stamping uses. Explicit and manual only — there is no automatic
   cross-model adoption. Adopt still copies: the new items belong to the
   active model. When the lesson is not model-specific at all,
-  `/harness share` is the shorter path: one item, every model.
+  `/harness share` is the shorter path: one item, every model. Under
+  `crossModel.modelGroups` a source inside the adopter's group is refused, and
+  content that any member owns counts as already owned (see
+  [Model groups](#model-groups)).
 - **Sharing a lesson with every model: `/harness share`.** The reviewable path
   for model-bound lessons that hold for every model. Without a flag the
   command mutates nothing: it steers the agent to classify every active
@@ -551,6 +555,73 @@ only where content would otherwise flow on its own: injection, the default
 `/harness push-mem` pushes *every* model's active items into pi-mem by
 default (which can yield near-duplicate memories across models); pass
 `--model <provider/id|active>` to scope it to one model.
+
+### Model groups
+
+A group of models can share one harness of `model` items. Name the group in
+`harness.json`:
+
+```json
+"crossModel": {
+  "modelGroups": { "glm": ["zai/glm-5.3", "zai/glm-5.3-flash", "zai/glm-5.4"] }
+}
+```
+
+- **What changes**: a `model` item owned by a member is injected under, and
+  maintainable from, every member. The group is now the isolation boundary,
+  and it holds one copy of each lesson. A GLM quirk note written by glm-5.3
+  reaches glm-5.4 on the next request, with no copy.
+- **What stays**: `shared` items still reach every model. A model in no group
+  sees its own items and the `shared` ones only. Two groups do not see each
+  other's `model` items.
+- **No migration**: `ownerModel` keeps naming the exact creator, and nothing
+  in the store or the durable files changes. The group is a lens over the
+  config. Why: deleting the group restores the exact isolation, and `/tree`
+  and the audit keep saying who wrote an item. One limit: a dedupe merge you
+  run inside the group is a real mutation. It is one audited entry that
+  `/tree` covers. Remove the group afterwards and the other members no
+  longer have the merged lesson.
+- **Items from before the group widen at once.** Copies that earlier
+  `/harness adopt` runs left behind now render together in every member's
+  block. Run `/refine --proposer dedupe`: it merges per group, and
+  `/harness status` points at the repeats with its `group-duplicates` hint.
+- **One group per model.** A model listed in two groups merges them
+  transitively. Why: every pairing you declared then holds. The group
+  declared first names the merged group. Session start warns once, and
+  `/harness status` lists the group with the absorbed ids. Blank entries are
+  dropped, and a group needs at least two models.
+- **The kill switch wins.** With `crossModel.enabled: false` the groups are
+  ignored, together with everything else `crossModel` controls.
+- **Keys follow `virtualBinding`.** The group holds binding keys. Under
+  `"virtual"` put the router id in the group, under `"physical"` the routed
+  models.
+
+How the surfaces follow the groups:
+
+- **`harness_list`**: a member's view is the group's view. The `Tally:` line
+  ends with a `groups:` segment, and `structuredContent.tally.groups` holds
+  the same data. The segment costs about 18 tokens for the group above and
+  appears only while groups are configured. No tool parameter was added.
+- **`/harness list`**: the header names the groups, and a `-f` row names the
+  group of a `model` item.
+- **`/harness status`**: a `Groups:` line lists each group with its members
+  and the size of its harness. The `Visible to` line names the active model's
+  group and splits what it is injected into `own` and `group`.
+- **`/harness adopt`**: a source inside the adopter's group is refused, and
+  a verbatim copy any member holds is filtered out before the prompt. The
+  prompt then asks the agent to skip a lesson the group already holds in
+  other words, and `/refine --proposer dedupe` merges what slips through.
+- **`/harness share`**: the prompt says that `stays` keeps a lesson inside its
+  group.
+
+Not changed on purpose:
+
+- **The `/refine` audience rule**: a create without `audience` already lands
+  in the group, so one rule still covers both cases.
+- **Orphan adoption**: the first member to make contact adopts, for the whole
+  group.
+- **`/harness push-mem --model`**: it keeps filtering by the raw owner, like
+  the manual command it is.
 
 ## Injection selection (on by default)
 
@@ -691,7 +762,10 @@ when they share a pool:
 
 - **`shared` items** form one pool across models. Every model is injected all
   of them, so two near-identical shared notes would repeat in every block.
-- **`model` items** pool per owner, as before.
+- **`model` items** pool per owner, as before, or per model group when
+  `crossModel.modelGroups` is configured ([Model groups](#model-groups)).
+  Every member is injected all of them, so two members' copies merge until
+  the group holds each lesson once.
 - **Never the two together**: a `shared` item and a `model` item do not merge,
   even for the same owner. A merge keeps the keeper's audience and would
   silently change what other models see.
@@ -802,7 +876,10 @@ migration; developed and tested against pi 1.5). Implemented:
   `/harness adopt --from <provider/id> [--all]` copies another model's items
   here (agent-filtered), and `/harness share [--all]` opens model-bound
   lessons to every model (see
-  [Model binding](#model-binding-per-model-isolation)). Since pi 1.2,
+  [Model binding](#model-binding-per-model-isolation)). `crossModel.modelGroups`
+  goes one step narrower: models in one group share a single harness of
+  `model` items, with no copy per model (see [Model groups](#model-groups)).
+  Since pi 1.2,
   `before_agent_start` also fires for runs started by `pi.sendMessage(...,
   { triggerTurn: true })`, so scheduled and extension-triggered runs get the
   same binding, orphan adoption, and injection as interactive prompts.

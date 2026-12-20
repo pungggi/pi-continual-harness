@@ -213,7 +213,7 @@
           "exclusiveMinimum": 0,
           "maximum": 1,
           "default": 0.6,
-          "description": "Token-overlap level at which two items sharing the key fields (kind, audience pool, durable layer) count as duplicates. `shared` items form one pool across models; `model` items pool per owner model."
+          "description": "Token-overlap level at which two items sharing the key fields (kind, audience pool, durable layer) count as duplicates. `shared` items form one pool across models; `model` items pool per owner model, or per model group when `crossModel.modelGroups` is set."
         },
         "merge": {
           "type": "boolean",
@@ -224,19 +224,29 @@
     },
     "crossModel": {
       "type": "object",
-      "description": "Cross-model harness items: an item's `audience` decides which models it is injected for. `shared` items inject under every model; `model` items (the default) only under their owner model. Any model can update, deactivate or delete any item, and the audited entry records the acting model and the owner.",
+      "description": "Cross-model harness items: an item's `audience` decides which models it is injected for. `shared` items inject under every model; `model` items (the default) only under their owner model. Any model can update, deactivate or delete any item, and the audited entry records the acting model and the owner. Model groups widen a `model` item to its owner's group.",
       "additionalProperties": true,
       "properties": {
         "enabled": {
           "type": "boolean",
           "default": true,
-          "description": "false restores strict per-model isolation completely: only a model's own items are injected and listed, only the owner model may update or delete an item, and the `audience` field is ignored."
+          "description": "false restores strict per-model isolation completely: only a model's own items are injected and listed, only the owner model may update or delete an item, and the `audience` field is ignored. Model groups are ignored too."
         },
         "defaultAudience": {
           "type": "string",
           "enum": ["model", "shared"],
           "default": "model",
           "description": "Audience of a new item created without an explicit `audience`. \"model\" keeps it with the model that wrote it; \"shared\" injects it under every model from the start."
+        },
+        "modelGroups": {
+          "type": "object",
+          "description": "Model groups: group id → model keys (\"provider/id\") that share ONE harness of `model` items. A `model` item owned by a member is injected under, and maintainable from, every member; the group is the isolation boundary and holds one copy per lesson. Models outside every group and `shared` items behave as before. Each key may be in one group: a key listed in two merges them. Ignored while `enabled` is `false`.",
+          "additionalProperties": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 },
+            "minItems": 2
+          },
+          "examples": [{ "glm": ["zai/glm-5.3", "zai/glm-5.3-flash", "zai/glm-5.4"] }]
         }
       }
     }

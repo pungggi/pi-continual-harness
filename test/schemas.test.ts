@@ -158,6 +158,17 @@ const ListOutputSchema = Type.Object({
   items: Type.Array(ItemSchema),
   tally: Type.Object({
     owners: { type: "object", additionalProperties: AudienceCountSchema },
+    // Issue #51, part 2: optional (emitted only while model groups are
+    // configured), id → member keys. Plain JSON Schema through Type.Unsafe
+    // for the `owners` reason above, and Type.Optional like every other
+    // optional field (a bare object under Type.Optional would leak typebox's
+    // `~optional` marker into the comparison).
+    groups: Type.Optional(
+      Type.Unsafe({
+        type: "object",
+        additionalProperties: { type: "array", items: { type: "string" } },
+      }),
+    ),
     shared: Type.Number(),
     model: Type.Number(),
   }),
@@ -381,11 +392,21 @@ describe("pi-schema tool-argument validation (pi 1.5)", () => {
       tally: {
         // "" is the raw key of an orphan owner; a model key may contain a slash.
         owners: { "zai/glm-5.4": { shared: 1, model: 1 }, "": { shared: 0, model: 1 } },
+        // Model groups (issue #51, part 2): group id → member keys. Optional.
+        groups: { glm: ["zai/glm-5.3", "zai/glm-5.4"] },
         shared: 1,
         model: 2,
       },
     });
     if (!ok.ok) throw new Error(`expected acceptance: ${JSON.stringify(ok.errors)}`);
+    // Without groups the tool omits the key entirely (the pre-groups shape).
+    const withoutGroups = output.parse({
+      count: 1,
+      items: [item],
+      tally: { owners: { "zai/glm-5.4": { shared: 0, model: 1 } }, shared: 0, model: 1 },
+    });
+    if (!withoutGroups.ok)
+      throw new Error(`expected acceptance: ${JSON.stringify(withoutGroups.errors)}`);
 
     const expectReject = (input: unknown, path: string, keyword: string) => {
       const r = output.parse(input);
@@ -412,6 +433,19 @@ describe("pi-schema tool-argument validation (pi 1.5)", () => {
       { ...withTally, tally: { ...withTally.tally, owners: { x: { shared: 1 } } } },
       "/tally/owners/x/model",
       "required",
+    );
+    // A group maps to an array of member KEYS. A bare string is coerced into a
+    // one-element array (model shorthand is forgiven, like everywhere else),
+    // but a non-string member and a non-object `groups` are refused.
+    expectReject(
+      { ...withTally, tally: { ...withTally.tally, groups: { glm: [{}] } } },
+      "/tally/groups/glm/0",
+      "type",
+    );
+    expectReject(
+      { ...withTally, tally: { ...withTally.tally, groups: "glm" } },
+      "/tally/groups",
+      "type",
     );
   });
 });

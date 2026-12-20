@@ -63,6 +63,22 @@ export async function onSessionStart(pi: ExtensionAPI, ctx: ExtensionContext): P
       "warning",
     );
   }
+  // Model groups (issue #51, part 2): two declared groups that share a model
+  // are ONE group (config.normalizeModelGroups). That is by design, but it
+  // is rarely what a typo meant, and it widens injection from the next
+  // request on. Said once per session, like a malformed file: nothing is
+  // dropped, the owner is told. /harness status lists the merged group too.
+  const groups = config.crossModel?.modelGroups;
+  if (groups) {
+    for (const [id, group] of groups.groups) {
+      if (group.merged.length === 0) continue;
+      const others = group.merged.map((m) => `"${m}"`).join(", ");
+      ctx.ui.notify(
+        `Continual Harness: model group "${id}" also covers ${others} (a model is listed in more than one group): ${group.members.join(", ")} share one harness. Check crossModel.modelGroups in harness.json if that is not intended.`,
+        "warning",
+      );
+    }
+  }
   reconstruct(ctx.sessionManager.getBranch() as Iterable<unknown>);
   const n = getState().items.length;
   if (n > 0) {

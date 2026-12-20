@@ -9,7 +9,9 @@
 //   /harness split                       steer the agent to classify scopes
 //   /harness adopt --from <provider/id> [--all]
 //                                         steer the agent to adopt another
-//                                         model's items (copy, not move)
+//                                         model's items (copy, not move; a
+//                                         source inside the active model's
+//                                         GROUP is already injected here)
 //   /harness share [--all]               steer the agent to mark model-agnostic
 //                                         items `shared` (--all shares every
 //                                         model-bound item in one batch)
@@ -67,7 +69,7 @@ import { AUDIENCE_VALUES, KEEP_DROP_BUMP, KIND_LABEL, KIND_ORDER } from "./types
 import type { Audience, Delta, HarnessItem } from "./types.js";
 import { MAX_DELTAS } from "./schemas.js";
 import { branchEntries, resolveBindingKey } from "./vmodel.js";
-import { audienceOf } from "./audience.js";
+import { audienceOf, groupOf, type ModelGroups } from "./audience.js";
 import { buildCorpus } from "./corpus.js";
 import { buildStatusReport, renderStatusReport } from "./status.js";
 import { getInjectionStats } from "./inject.js";
@@ -650,8 +652,10 @@ async function handleList(ctx: ExtensionCommandContext, rest: string[]): Promise
     return;
   }
   // The provenance.label gate rides along (the same knob that hides the
-  // injected block's marker): label:false hides the list chips too.
-  const { provenance } = await loadConfig();
+  // injected block's marker): label:false hides the list chips too. So do the
+  // model groups (issue #51, part 2): while they are configured the header
+  // names them and a -f row names an item's group.
+  const { provenance, crossModel } = await loadConfig();
   ctx.ui.notify(
     renderListReport(getState().items, {
       ...(kindFlag.state === "ok" ? { kind: kindFlag.value } : {}),
@@ -660,6 +664,7 @@ async function handleList(ctx: ExtensionCommandContext, rest: string[]): Promise
       ...(full ? { full } : {}),
       slug: projectSlug(ctx.cwd),
       markUnverified: provenance?.label !== false,
+      ...(crossModel?.modelGroups ? { groups: crossModel.modelGroups } : {}),
     }),
     "info",
   );
@@ -786,10 +791,13 @@ async function handleExportCorpus(ctx: ExtensionCommandContext, rest: string[]):
     // The dedupe pool follows `crossModel.enabled` (issue #51) like the
     // planner itself: with the feature off a shared pair owned by two models
     // is no candidate, and must not become a calibration negative either.
+    // The model groups ride along for the same reason (issue #51, part 2): the
+    // members of a group are one dedupe pool, so they are compared here too.
     const { outcomeImportance, crossModel } = await loadConfig();
     const corpus = buildCorpus(ctx.sessionManager.getBranch() as Iterable<unknown>, {
       citeBump: outcomeImportance?.bump,
       crossModel: (crossModel ?? DEFAULT_CROSS_MODEL).enabled,
+      ...(crossModel?.modelGroups ? { modelGroups: crossModel.modelGroups } : {}),
     });
     await mkdir(dir, { recursive: true });
     await writeFile(join(dir, "dedupe-pairs.jsonl"), toJsonl(corpus.pairs));
@@ -994,11 +1002,17 @@ export function selectAdoptSource(items: HarnessItem[]): HarnessItem[] {
  *  the adoption as ONE harness_mutate batch of create deltas — copy, not move:
  *  the source model's harness stays untouched, and because ownerModel is not
  *  exposed to the model, the creates stamp to the ACTIVE model via the normal
- *  create-stamping path. Pure: (items, fromKey, opts) → string. */
+ *  create-stamping path. Pure: (items, fromKey, opts) → string.
+ *  `opts.group` (issue #51, part 2) is the adopter's model group: the prompt
+ *  then says that the adopter's harness is the whole group. The exact-content
+ *  pre-filter (handleAdopt) has already removed every verbatim copy a member
+ *  holds, so the line asks for what a filter cannot see: a lesson the group
+ *  already holds IN OTHER WORDS. Without that ask the group could still get
+ *  a second, reworded copy of a sibling's lesson. */
 export function buildAdoptPrompt(
   items: HarnessItem[],
   fromKey: string,
-  opts: { all?: boolean } = {},
+  opts: { all?: boolean; group?: { id: string; members: readonly string[] } } = {},
 ): string {
   const lines = [
     `/harness adopt${opts.all ? " --all" : ""} — ${items.length} item(s) up for adoption from ${fromKey}`,
@@ -1025,9 +1039,13 @@ export function buildAdoptPrompt(
       ").",
     "- Never set ownerModel — creates stamp to the active model automatically.",
     '- Copy content VERBATIM and carry over kind, importance (full precision, exactly as listed per item), and durable scope (a project item keeps { "scope": "project" }, stamped to THIS session\'s slug).',
-    "- Skip an item whose content you already own; overlaps clean up later with `/refine --proposer dedupe`.",
+    opts.group
+      ? `- Your harness is the model group "${opts.group.id}" (${opts.group.members.join(", ")}): an item ANY of these models owns is already injected here. Verbatim copies were filtered out of the list below; still SKIP an item whose LESSON one of these models already holds in other words (harness_list shows this whole harness). The copies you create are stamped to the active model and inject under the whole group; other overlaps clean up later with \`/refine --proposer dedupe\`.`
+      : "- Skip an item whose content you already own; overlaps clean up later with `/refine --proposer dedupe`.",
     opts.all
-      ? "- Summarize at the end: adopted N item(s), skipped any you already owned."
+      ? opts.group
+        ? "- Summarize at the end: adopted N item(s), skipped any your group already held."
+        : "- Summarize at the end: adopted N item(s), skipped any you already owned."
       : "- Summarize at the end: adopted N, skipped M (stays) — with one short reason per skip.",
     "",
     "Items:",
@@ -1087,6 +1105,25 @@ async function handleAdopt(
     );
     return;
   }
+  // Model groups (issue #51, part 2): a source inside the adopter's GROUP
+  // shares its harness. Every model-bound item of `from` is injected here
+  // already, so a copy could only put the same lesson into the group twice.
+  // Refused with the group named, like the self-adopt guard above. (The
+  // loader keeps groups only while cross-model items are on; with the switch
+  // off a sibling's items are NOT injected here and adopting is legitimate.)
+  const groups = crossModel?.modelGroups;
+  const adopterGroup = active === undefined ? undefined : groupOf(active, groups);
+  if (
+    active !== undefined &&
+    adopterGroup !== undefined &&
+    groupOf(from, groups) === adopterGroup
+  ) {
+    ctx.ui.notify(
+      `${from} and the active model ${active} share model group "${adopterGroup}" — every model-bound item of ${from} is already injected here. Adopt from a model outside the group (see /harness status).`,
+      "warning",
+    );
+    return;
+  }
   const source = getState().items.filter((i) => i.active && i.ownerModel === from);
   if (source.length === 0) {
     const owners = activeOwnerCounts();
@@ -1116,20 +1153,38 @@ async function handleAdopt(
   const slug = projectSlug(ctx.cwd);
   const adoptable = unshared.filter((i) => i.scope !== "project" || i.project === slug);
   const foreign = unshared.length - adoptable.length;
-  // Content the adopter already owns (exact match, any active state) is
-  // skipped BEFORE the cap — otherwise a >cap source re-selects the same
-  // highest-ranked items forever and the prompt's "skip what you own" never
-  // gets past them, stranding the rest of the source (review #25).
+  // Content the adopter's harness already holds (EXACT match, any active
+  // state) is skipped BEFORE the cap — otherwise a >cap source re-selects the
+  // same highest-ranked items forever and the prompt's "skip what you own"
+  // never gets past them, stranding the rest of the source (review #25).
+  // The harness is the adopter's GROUP when it is in one (issue #51, part 2):
+  // a verbatim copy ANY member owns is already injected here, so a copy
+  // through this member must be skipped exactly like the adopter's own.
+  // Orphans (owner "") are in no group and match nothing here. A REWORDED
+  // copy is not this filter's to catch: the prompt asks the agent to skip a
+  // lesson the group already holds in other words, and whatever slips past
+  // the agent merges at the next `/refine --proposer dedupe` (per group).
   const owned = new Set(
     getState()
-      .items.filter((i) => i.ownerModel === active)
+      .items.filter((i) =>
+        adopterGroup === undefined
+          ? i.ownerModel === active
+          : groupOf(i.ownerModel, groups) === adopterGroup,
+      )
       .map((i) => i.content),
   );
+  // The group as the prompt names it (id + members); undefined outside a
+  // group. Both maps come from ONE normalizeModelGroups call, so a loader-
+  // built block always has the entry; the lookup stays defensive anyway,
+  // because ModelGroups is a public, hand-buildable shape.
+  const groupInfo = adopterGroup === undefined ? undefined : groups?.groups.get(adopterGroup);
   const pool = adoptable.filter((i) => !owned.has(i.content));
   const ownedSkipped = adoptable.length - pool.length;
+  const held =
+    adopterGroup === undefined ? "already owned" : `already held by group "${adopterGroup}"`;
   if (pool.length === 0) {
     const reasons: string[] = [];
-    if (ownedSkipped > 0) reasons.push(`${ownedSkipped} already owned (identical content)`);
+    if (ownedSkipped > 0) reasons.push(`${ownedSkipped} ${held} (identical content)`);
     if (foreign > 0) reasons.push(`${foreign} scoped to another project`);
     if (alreadyShared > 0)
       reasons.push(`${alreadyShared} already shared (injected under every model)`);
@@ -1143,13 +1198,19 @@ async function handleAdopt(
   const bits: string[] = [];
   if (items.length < pool.length)
     bits.push(`capped to the ${items.length} highest-importance of ${pool.length}`);
-  if (ownedSkipped > 0) bits.push(`${ownedSkipped} already owned`);
+  if (ownedSkipped > 0) bits.push(`${ownedSkipped} ${held}`);
   if (foreign > 0) bits.push(`${foreign} foreign-project skipped`);
   if (alreadyShared > 0) bits.push(`${alreadyShared} already shared skipped`);
   const suffix = bits.length > 0 ? ` (${bits.join("; ")})` : "";
-  pi.sendUserMessage(buildAdoptPrompt(items, from, { all: rest.includes("--all") }), {
-    deliverAs: "followUp",
-  });
+  pi.sendUserMessage(
+    buildAdoptPrompt(items, from, {
+      all: rest.includes("--all"),
+      ...(adopterGroup !== undefined && groupInfo
+        ? { group: { id: adopterGroup, members: groupInfo.members } }
+        : {}),
+    }),
+    { deliverAs: "followUp" },
+  );
   ctx.ui.notify(
     `Steering agent to ${rest.includes("--all") ? "adopt" : "review for adoption"} ${items.length} item(s) from ${from}${suffix}.`,
     "info",
@@ -1177,17 +1238,34 @@ export function selectShareCandidates(items: HarnessItem[]): HarnessItem[] {
  *  audience — `--all` is the unfiltered direct-apply variant (handleShare).
  *  The audience decides WHERE an item injects, never what it says, so content
  *  is off limits (anti-collapse); and the copies /harness adopt left behind
- *  are resolved here, not shared several times over. Pure: (items) → string. */
-export function buildSharePrompt(items: HarnessItem[]): string {
+ *  are resolved here, not shared several times over. Pure: (items, opts) →
+ *  string.
+ *  `opts.groups` (issue #51, part 2) is the resolved `crossModel.modelGroups`.
+ *  Under groups a `model` item already injects under its owner's whole group,
+ *  so the two sentences that define what `model` means say that instead, and
+ *  one line lists the groups. Without groups every line is byte-identical to
+ *  the pre-groups prompt. */
+export function buildSharePrompt(
+  items: HarnessItem[],
+  opts: { groups?: ModelGroups | undefined } = {},
+): string {
+  const groups = opts.groups?.groups.size ? opts.groups : undefined;
+  const listed = groups
+    ? [...groups.groups].map(([id, g]) => `${id} = ${g.members.join(", ")}`).join("; ")
+    : "";
   return [
     `/harness share — classify ${items.length} model-bound item(s) for cross-model injection`,
     "",
-    "A `model` item injects only under the model that owns it; a `shared` item injects under EVERY model. Decide for EACH item below whether its lesson is model-agnostic.",
+    groups
+      ? `A \`model\` item injects under every model of its owner's group, or under that owner alone when it belongs to no group; a \`shared\` item injects under EVERY model. Model groups: ${listed}. Decide for EACH item below whether its lesson is model-agnostic.`
+      : "A `model` item injects only under the model that owns it; a `shared` item injects under EVERY model. Decide for EACH item below whether its lesson is model-agnostic.",
     "",
     "For EACH item, choose ONE:",
     "- `generalizes` — holds for every model (toolchain, workflow, owner preferences, project facts): mark it shared with an update delta that changes ONLY the audience, e.g.",
     '{ "op": "update", "id": "h_xxx", "audience": "shared" }',
-    "- `stays` — specific to its owner model (its quirks, formatting habits, failure modes): no delta at all.",
+    groups
+      ? "- `stays` — specific to its owner's group (its quirks, formatting habits, failure modes): no delta at all. It keeps injecting under that group."
+      : "- `stays` — specific to its owner model (its quirks, formatting habits, failure modes): no delta at all.",
     "",
     "Duplicates: when several owners hold the same lesson, keep ONE copy as the shared item (the higher importance, or better support on a tie) and delete the others with the reason `superseded by h_xxx (shared)` (h_xxx = the kept item's id). Sharing every copy would inject one lesson several times over.",
     "",
@@ -1273,7 +1351,12 @@ async function handleShare(
   }
   // deliverAs "followUp": queue behind any in-flight run (pi ≥ 1.2 busy
   // window starts at run start; a bare send would throw) — like split/adopt.
-  pi.sendUserMessage(buildSharePrompt(candidates), { deliverAs: "followUp" });
+  // The prompt names the model groups when the config has any: under them a
+  // `model` item already reaches its whole group, which changes what "stays"
+  // means (issue #51, part 2).
+  pi.sendUserMessage(buildSharePrompt(candidates, { groups: config.crossModel?.modelGroups }), {
+    deliverAs: "followUp",
+  });
   ctx.ui.notify(`Steering agent to classify ${candidates.length} item(s) shared vs model.`, "info");
 }
 

@@ -23,12 +23,76 @@
 // into findReferences() so it is unit-testable without a live pi runtime.
 
 import type { ExtensionAPI, ExtensionContext, TurnEndEvent } from "@earendil-works/pi-coding-agent";
-import { isVisibleTo } from "./audience.js";
-import { DEFAULT_CROSS_MODEL, DEFAULT_REF_BUMP, loadConfig } from "./config.js";
+import { isVisibleTo, visibilityOf } from "./audience.js";
+import { DEFAULT_REF_BUMP, type VirtualBinding, loadConfig } from "./config.js";
 import { turnEndedBadly } from "./auto-refine.js";
-import { bumpImportance, getState, makePersist, modelKey } from "./store.js";
+import { bumpImportance, getState, makePersist } from "./store.js";
+import { isVirtualModel, physicalKeyFromBranch, resolveBindingKey } from "./vmodel.js";
 import { messageText } from "./refine.js";
 import type { AnyEntry } from "./types.js";
+
+/** A session entry as the outcome loop reads it. A message entry may name
+ *  the model that produced it (provider + model): that is how a router
+ *  selection records which model answered a response. Open on purpose:
+ *  `content` and `customType` ride along unread, as on pi's real entries. */
+export interface RoutedEntry {
+  type?: string;
+  customType?: string;
+  message?: { role?: string; provider?: string; model?: string; content?: unknown };
+}
+
+/**
+ * The binding keys the prompts of a COMPLETED turn may have been keyed by.
+ * Pure.
+ *
+ * Injection resolves the key per provider REQUEST, from the responses so far
+ * (vmodel.resolveBindingKey). So the first request of a turn runs under the
+ * latest response BEFORE the turn, and every later request of the same turn
+ * under the response just before it. A router that switches models can
+ * therefore serve the requests of ONE turn under two keys. A citation in the
+ * turn's final text may name an item from any of those prompts, so the
+ * citable set has to cover them all: that is what "only what the model is
+ * INJECTED can honestly be cited" means, exactly.
+ *
+ * `assistantCountBeforeTurn` is the number of assistant messages the branch
+ * held when the turn began. The turn's LAST response keyed no request of its
+ * own turn (it keys the next turn's first request), so it is left out: a
+ * citation of an item that response's model owns counts only if an earlier
+ * request of the turn really carried it.
+ *
+ * Outside `"physical"` with a virtual selection there is one key, the
+ * selection itself. With no response before the turn the first key is
+ * undefined (the shared items only), exactly as that first request was
+ * injected. Never empty.
+ */
+export function promptKeysOfTurn(
+  model: { provider?: string; id?: string; api?: string } | undefined,
+  entries: RoutedEntry[],
+  assistantCountBeforeTurn: number,
+  policy: VirtualBinding = "virtual",
+): Array<string | undefined> {
+  if (policy !== "physical" || !isVirtualModel(model)) {
+    return [resolveBindingKey(model, entries, policy)];
+  }
+  const asst = entries.filter((e) => e.type === "message" && e.message?.role === "assistant");
+  // The key in force when the turn's first request was built: the latest
+  // response before that request's own response. (With nothing left to scan
+  // there is no such response; the latest one stands in. The handler never
+  // asks then — empty text returns earlier.)
+  const first = asst[assistantCountBeforeTurn];
+  const before = physicalKeyFromBranch(
+    first ? entries.slice(0, Math.max(0, entries.indexOf(first))) : entries,
+  );
+  // The keys its later requests were re-keyed by, one per earlier response.
+  const during = asst
+    .slice(assistantCountBeforeTurn, -1)
+    .map((e) => {
+      const m = e.message;
+      return m?.provider && m.model ? `${m.provider}/${m.model}` : undefined;
+    })
+    .filter((key): key is string => key !== undefined);
+  return [...new Set([before, ...during])];
+}
 
 // Matches [h_xxxx] citation tags (the same form inject.ts emits).
 const REF_RE = /\[(h_[a-z0-9_]+)\]/gi;
@@ -84,7 +148,12 @@ export async function handleOutcomeTurnEnd(
   // final outcome. The cursor holds; the next completed turn scans that text
   // together with its own.
   if (turnEndedBadly(event.outcome)) return;
-  const fresh = asst.slice(scannedMessages);
+  // `firstFreshIndex` is the cursor BEFORE the slice: the index, among ALL
+  // assistant messages, of the turn's FIRST own response (== asst.length −
+  // fresh.length). promptKeysOfTurn reads it as exactly that, which is why
+  // the cursor is advanced only afterwards.
+  const firstFreshIndex = scannedMessages;
+  const fresh = asst.slice(firstFreshIndex);
   scannedMessages = asst.length;
 
   const text = fresh.map((e) => messageText(e.message?.content)).join("\n");
@@ -95,21 +164,27 @@ export async function handleOutcomeTurnEnd(
   // this model's own items plus the `shared` ones, whoever created them — a
   // shared lesson that helped this model is evidence for it, and the bump
   // is what keeps it high-importance for every model. A model-bound item of
-  // another model was never in this prompt: citing its id is ignored. An
-  // unknown model → the shared items only. `crossModel.enabled: false` makes
-  // shared items model-bound again, i.e. citable by their owner only.
-  // (loadConfig always resolves the block; the fallback only names the
-  // default for a partial config a direct caller could hand in.)
-  const key = modelKey(ctx.model);
+  // a model outside that circle was never in this prompt: citing its id is
+  // ignored. An unknown model → the shared items only. Under model groups
+  // (issue #51, part 2) the circle is the group: a sibling member's `model`
+  // item is injected here, so citing it counts for it too.
+  // `crossModel.enabled: false` makes shared items model-bound again, i.e.
+  // citable by their owner only, and ignores the groups. visibilityOf is the
+  // one conversion of the config block every surface shares.
+  //
+  // WHICH keys is decided by the configured policy (virtualBinding), the
+  // same resolution injection, status and adopt use. Under "physical" with
+  // a router selection the prompts carried the ROUTED models' items, so
+  // those are what a citation can honestly name. A turn may have been
+  // served under more than one key (a router that switches models), and
+  // promptKeysOfTurn returns every key its requests ran under. (Before the
+  // model groups this loop keyed by the raw selection: a router session
+  // under "physical" could then cite the shared items only.)
+  const keys = promptKeysOfTurn(ctx.model, entries, firstFreshIndex, config.virtualBinding);
+  const visibility = visibilityOf(config.crossModel);
   const citable = new Set(
     getState()
-      .items.filter(
-        (i) =>
-          i.active &&
-          isVisibleTo(i, key, {
-            crossModel: config.crossModel?.enabled ?? DEFAULT_CROSS_MODEL.enabled,
-          }),
-      )
+      .items.filter((i) => i.active && keys.some((key) => isVisibleTo(i, key, visibility)))
       .map((i) => i.id),
   );
   const refs = findReferences(text, citable);

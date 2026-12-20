@@ -82,7 +82,8 @@ keys — `$schema` included — and a `/harness setup` rewrite preserves it.
   of both, applied as one audited `update` + `delete` pair — while `false`
   restores the pre-0.10 delete-only behavior. The audience pool (0.26.0):
   `shared` items count as duplicates across models, because every model is
-  injected all of them; `model` items only per owner; a `shared` and a
+  injected all of them; `model` items only per owner, or per model group
+  when `crossModel.modelGroups` is set (below); a `shared` and a
   `model` item never merge, since the keeper's audience would silently change
   what other models see. `/refine --proposer dedupe
   --threshold 0.75` overrides the threshold for one run. A fourth key,
@@ -223,7 +224,8 @@ keys — `$schema` included — and a `/harness setup` rewrite preserves it.
     by the default `harness_list` view, `audience` is ignored at the
     `harness_mutate` boundary, an update or delete of another model's item is
     rejected, `/harness share` refuses to run, and the one-time audience
-    migration is skipped. Three consequences are easy to miss:
+    migration is skipped. The `modelGroups` are ignored too. Three
+    consequences are easy to miss:
     - **`/refine` prompt**: it carries no audience rule, because the field
       would be ignored.
     - **`harness_mutate`**: an `audience` the model sends anyway is dropped,
@@ -241,6 +243,42 @@ keys — `$schema` included — and a `/harness setup` rewrite preserves it.
     `shared` is `/harness share`; the `/refine` prompt carries the rule, and
     `/harness status` suggests `share` while several models hold notes and
     nothing is shared yet.
+  - **`modelGroups`** (default none): models that share ONE harness of
+    `model` items, as group id → model keys, for example
+    `{ "glm": ["zai/glm-5.3", "zai/glm-5.3-flash", "zai/glm-5.4"] }`.
+    A `model` item owned by a member is injected under, and maintainable
+    from, every member. Why: binding at the exact id kept a family's quirks
+    local, but it also kept one copy of each lesson per model id. The group
+    is now the isolation boundary and holds each lesson once. `shared`
+    items, models in no group and other groups behave as before. Nothing is
+    migrated: `ownerModel` keeps naming the creator, and deleting the group
+    restores the exact isolation. One limit: a dedupe merge run inside the
+    group is a real mutation (one audited entry, `/tree` covers it); remove
+    the group afterwards and the other members no longer have the merged
+    lesson. Know four things:
+    - **Items from before the group widen at once.** Per-model copies that
+      earlier `/harness adopt` runs left behind then render together in
+      every member's block. `/refine --proposer dedupe` merges them per
+      group, and the `group-duplicates` hint of `/harness status` points at
+      the repeats.
+    - **A model belongs to one group.** A key listed in two groups merges
+      them transitively (`a`-`b`, `b`-`c` merges all three). Why: every
+      pairing you declared then holds. The group declared first names the
+      merged group (an id that is a plain integer counts as first, as in
+      every parsed JSON object). Session start warns once about the merge,
+      and `/harness status` lists the group with the absorbed ids.
+    - **Validation is defensive.** Blank ids, non-string and blank entries,
+      and groups left with fewer than two models are dropped. Nothing ever
+      throws.
+    - **Keys are binding keys.** Under `virtualBinding: "virtual"` put the
+      router id in the group, under `"physical"` the routed models.
+
+    What follows the groups: `/harness adopt` refuses a source inside the
+    adopter's group and filters out a verbatim copy any member owns (the
+    prompt then asks the agent to skip a lesson the group holds in other
+    words); `harness_list` shows a member the whole group's view and ends its
+    `Tally:` line with a `groups:` segment; `/harness list` and
+    `/harness status` name the groups.
 
 > **Removed:** the store-wide `durableScope` config key (deprecated 0.9.0,
 > removed now). Items carry their own scope (`/harness move`), and durable I/O
