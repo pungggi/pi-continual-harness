@@ -253,12 +253,11 @@ export interface DedupeOptions {
   merge: boolean;
   /** Similarity in [0,1]; defaults to tokenOverlap, with each content
    *  tokenized once per plan (similarity.memoizedTokenOverlap). The seam for
-   *  the semantic
-   *  upgrade path (see docs/PLAN-dedupe-merge.md, Research grounding): a
-   *  companion package injects cosine similarity over embeddings without
-   *  forking planDedupe. May return a SimilarityResult to ABSTAIN per pair
-   *  (e.g. a conformal engine below confidence): an abstaining pair is never
-   *  treated as duplicates, whatever the score. */
+   *  the semantic upgrade path (see docs/PLAN-dedupe-merge.md, Research
+   *  grounding): a companion package injects cosine similarity over
+   *  embeddings without forking planDedupe. May return a SimilarityResult to
+   *  ABSTAIN per pair (e.g. a conformal engine below confidence): an
+   *  abstaining pair is never treated as duplicates, whatever the score. */
   similarity?: (a: string, b: string) => number | SimilarityResult;
   /** The `crossModel.enabled` config switch (issue #51). Two items must share
    *  a POOL to be duplicates. Default (absent / true): the pool is

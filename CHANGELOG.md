@@ -63,11 +63,14 @@ the git tags (`git tag -l`) and the [GitHub release history](https://github.com/
 
 ### Fixed
 
-- **The outcome loop keys by the configured binding policy**
-  (`virtualBinding`), like injection, status and adopt do. Before, it keyed
-  by the raw selection, so a router session under `"physical"` could cite
-  the `shared` items only. The defect predates this change (0.26.0); the
-  model groups surfaced it.
+- **The outcome loop keys by the binding keys of the turn's prompts.** It
+  used the raw selection, so a router session under
+  `virtualBinding: "physical"` could cite the `shared` items only. It now
+  covers every key the turn's requests ran under, including a router that
+  switches models between two turns or between the requests of one turn.
+  The defect is older than this change: the loop has keyed by the raw
+  selection since per-model isolation was introduced. The model groups
+  surfaced it.
 
 ## [0.26.0] — 2026-12-20
 

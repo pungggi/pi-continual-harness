@@ -43,7 +43,12 @@ import {
 import { buildStatusReport } from "../src/status.js";
 import { dedupeProposer, registerProposer, type ProposeInput } from "../src/proposer.js";
 import { runRefine } from "../src/refine.js";
-import { registerOutcome, resetOutcome } from "../src/outcome.js";
+import {
+  promptKeysOfTurn,
+  registerOutcome,
+  resetOutcome,
+  type RoutedEntry,
+} from "../src/outcome.js";
 import {
   applyDeltas,
   getState,
@@ -885,6 +890,142 @@ describe("the improver's and the outcome loop's view follow the group", () => {
     expect(await cite({ provider: "cheapestinference", model: "deepseek-v4.1-flash" })).toEqual([
       0.5, 0.55,
     ]);
+  });
+
+  // ---- a router that switches models (review, second pass) -------------------
+
+  /** A router selection and the two models it routes to. No groups here. */
+  const ROUTER = { provider: "jev", id: "router", api: "pi-virtual" as const };
+  const A = { provider: "a", model: "model-a" }; // "a/model-a" owns h_w
+  const B = { provider: "b", model: "model-b" }; // "b/model-b" owns h_x
+  const routed = (m: { provider: string; model: string }, content: string): RoutedEntry => ({
+    type: "message",
+    message: { role: "assistant", provider: m.provider, model: m.model, content },
+  });
+
+  /** Drive the loop over `turns` of routed responses under "physical": the
+   *  first turn is the seed (never scanned), every later one is scanned.
+   *  Returns the importances of h_w and h_x. */
+  async function runTurns(turns: RoutedEntry[][]): Promise<[number, number]> {
+    await useConfig({
+      outcomeImportance: { enabled: true, bump: 0.05 },
+      virtualBinding: "physical",
+    });
+    const branch: unknown[] = [
+      stateEntry([
+        item({ id: "h_w", kind: "memory", content: "w", ownerModel: "a/model-a" }),
+        item({ id: "h_x", kind: "memory", content: "x", ownerModel: "b/model-b" }),
+      ]),
+    ];
+    reconstruct(branch);
+    const f = makeFakePi(branch);
+    resetOutcome();
+    registerOutcome(f.pi);
+    const ctx = () => ({ ...f.ctx(), model: ROUTER });
+    for (const [n, turn] of turns.entries()) {
+      branch.push(...turn);
+      await f.fire("turn_end", { turnIndex: n }, ctx());
+    }
+    const byId = new Map(getState().items.map((i) => [i.id, i.importance]));
+    return [Number(byId.get("h_w")!.toFixed(2)), Number(byId.get("h_x")!.toFixed(2))];
+  }
+
+  it('promptKeysOfTurn (pure): one key outside a virtual selection under "physical"', () => {
+    const entries = [routed(A, "seed"), routed(B, "x")];
+    // The default policy keys by the selection, whatever the branch says.
+    expect(promptKeysOfTurn(ROUTER, entries, 1, "virtual")).toEqual(["jev/router"]);
+    expect(promptKeysOfTurn(ROUTER, entries, 1)).toEqual(["jev/router"]);
+    // A physical selection is its own key; no model is no key.
+    expect(promptKeysOfTurn({ provider: "a", id: "model-a" }, entries, 1, "physical")).toEqual([
+      "a/model-a",
+    ]);
+    expect(promptKeysOfTurn(undefined, entries, 1, "physical")).toEqual([undefined]);
+  });
+
+  it('promptKeysOfTurn (pure): a router under "physical", read from the branch', () => {
+    // Sticky: one key. Switched between turns: the key in force BEFORE it.
+    expect(promptKeysOfTurn(ROUTER, [routed(A, "seed"), routed(A, "x")], 1, "physical")).toEqual([
+      "a/model-a",
+    ]);
+    expect(promptKeysOfTurn(ROUTER, [routed(A, "seed"), routed(B, "x")], 1, "physical")).toEqual([
+      "a/model-a",
+    ]);
+    // Two requests in the turn: the second ran under the first response.
+    expect(
+      promptKeysOfTurn(ROUTER, [routed(A, "seed"), routed(B, "1"), routed(B, "2")], 1, "physical"),
+    ).toEqual(["a/model-a", "b/model-b"]);
+    // No response before the turn: the shared items only, then the routed one.
+    expect(promptKeysOfTurn(ROUTER, [routed(A, "first")], 0, "physical")).toEqual([undefined]);
+    expect(promptKeysOfTurn(ROUTER, [routed(A, "1"), routed(B, "2")], 0, "physical")).toEqual([
+      undefined,
+      "a/model-a",
+    ]);
+  });
+
+  it("promptKeysOfTurn (pure): foreign entries and a response that names no model", () => {
+    // User messages and custom entries between the responses change nothing …
+    expect(
+      promptKeysOfTurn(
+        ROUTER,
+        [
+          { type: "message", message: { role: "user" } },
+          routed(A, "seed"),
+          { type: "custom", customType: "harness-state" },
+          routed(B, "x"),
+        ],
+        1,
+        "physical",
+      ),
+    ).toEqual(["a/model-a"]);
+    // … and an assistant message without provider/model is no key source.
+    expect(
+      promptKeysOfTurn(
+        ROUTER,
+        [routed(A, "seed"), { type: "message", message: { role: "assistant" } }, routed(B, "x")],
+        1,
+        "physical",
+      ),
+    ).toEqual(["a/model-a"]);
+    // The result is never empty, even with nothing left to scan.
+    expect(promptKeysOfTurn(ROUTER, [routed(A, "seed")], 1, "physical")).toEqual(["a/model-a"]);
+  });
+
+  it("a sticky router: the routed model's own item is citable, the other's is not", async () => {
+    expect(await runTurns([[routed(A, "seed")], [routed(A, "citing [h_w] and [h_x]")]])).toEqual([
+      0.55, 0.5,
+    ]);
+  });
+
+  it("a router that switches models between turns: the turn's prompt was keyed by the model routed BEFORE it", async () => {
+    // Turn 2's only request was built while turn 1's response (model A) was
+    // the latest, so it carried h_w and not h_x, although model B answered.
+    expect(await runTurns([[routed(A, "seed")], [routed(B, "citing [h_w] and [h_x]")]])).toEqual([
+      0.55, 0.5,
+    ]);
+  });
+
+  it("a turn with two requests: the second ran under the first response's model, so both items were in its prompts", async () => {
+    expect(
+      await runTurns([
+        [routed(A, "seed")],
+        [routed(B, "working"), routed(B, "citing [h_w] and [h_x]")],
+      ]),
+    ).toEqual([0.55, 0.55]);
+  });
+
+  it("the turn's LAST response keys nothing in its own turn: an item only that model owns was never in the prompts", async () => {
+    expect(
+      await runTurns([
+        [routed(A, "seed")],
+        [routed(A, "working"), routed(B, "citing [h_w] and [h_x]")],
+      ]),
+    ).toEqual([0.55, 0.5]);
+  });
+
+  it("the first turn of a branch has no key yet: its prompt held the shared items only", async () => {
+    // The seed turn_end observes an empty branch; the next turn is the very
+    // first one with a response, and nothing precedes it.
+    expect(await runTurns([[], [routed(A, "citing [h_w] and [h_x]")]])).toEqual([0.5, 0.5]);
   });
 });
 

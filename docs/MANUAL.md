@@ -1681,10 +1681,13 @@ This is the package's **first** opt-in autonomous-mutation path.
 
 - Scans **new** assistant output each turn for `[h_xxxx]` citation tags matching
   **active** item ids the active model is **injected**: its own items plus the
-  `shared` ones. Only those can honestly be cited, so a citation of another
-  model's model-bound note is ignored. A citation is unambiguous *positive*
-  evidence the item was useful, and a cited `shared` item rises for every
-  model.
+  `shared` ones, plus the other members' under model groups. Only those can
+  honestly be cited, so a citation of another model's model-bound note is
+  ignored. Under `virtualBinding: "physical"` with a router selection the
+  key is the routed model, read per request as injection reads it: a
+  citation counts when any prompt of the turn carried the item. A citation
+  is unambiguous *positive* evidence the item was useful, and a cited
+  `shared` item rises for every model.
 - Bumps each referenced item's importance by **+`bump`** (default **0.03**,
   clamped to `[0,1]`) and touches `updatedAt`, so promoted items survive
   time-based decay. The same event also increments the item's
