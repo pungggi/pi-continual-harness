@@ -684,6 +684,34 @@ describe("put, get, delete round trip on a temp sidecar", () => {
     expect(listProfiles().map((p) => p.key)).toEqual(["test/cheap"]);
     expect(readdirSync(join(path, "occupied"))).toEqual([]); // no temp file is left behind
   });
+
+  it("two writes in the same tick both land: the writes of this process run one after another", async () => {
+    const keys = (): string[] =>
+      readSidecar()
+        .profiles.map((p) => p.key)
+        .sort();
+    const [first, second] = await Promise.all([
+      putProfile("test/cheap", { appendSystem: "Be terse." }),
+      putProfile("test/fast", { appendSystem: "Be quick." }),
+    ]);
+    expect([first.key, second.key]).toEqual(["test/cheap", "test/fast"]);
+    expect(keys()).toEqual(["test/cheap", "test/fast"]); // each one built on the other
+    expect(
+      listProfiles()
+        .map((p) => p.key)
+        .sort(),
+    ).toEqual(["test/cheap", "test/fast"]);
+
+    // A put and a delete of another key: the delete keeps what the put stored.
+    await putProfile("test/full", { appendSystem: "Be complete." });
+    const [, deleted] = await Promise.all([
+      putProfile("test/cheap", { appendSystem: "Be brief." }),
+      deleteProfile("test/fast"),
+    ]);
+    expect(deleted).toBe(true);
+    expect(keys()).toEqual(["test/cheap", "test/full"]);
+    expect(readSidecar().profiles[0]?.appendSystem).toBe("Be brief.");
+  });
 });
 
 describe("enable on a baseline server is a no-op with a note", () => {

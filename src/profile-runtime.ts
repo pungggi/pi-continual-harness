@@ -185,6 +185,21 @@ async function writeProfilesFile(next: ModelProfile[]): Promise<void> {
   }
 }
 
+/** The writes of the sidecar in this process, one after another. Two puts
+ *  that start in the same tick would each build their list from the same
+ *  snapshot, and the last rename would win: one profile lost. Cross-process
+ *  locking is out of scope: two pi processes writing the same file at once
+ *  can still overwrite each other. */
+let writeChain: Promise<unknown> = Promise.resolve();
+
+/** Run `run` after every write queued before it. A failed write does not
+ *  block the next one. */
+function serialized<T>(run: () => Promise<T>): Promise<T> {
+  const result = writeChain.then(run, run);
+  writeChain = result.catch(() => {});
+  return result;
+}
+
 /** Store (replace) the profile of `key`. The memory follows only after the
  *  file holds it, so a failed write leaves both unchanged. */
 export async function putProfile(
@@ -193,30 +208,34 @@ export async function putProfile(
   now = Date.now(),
 ): Promise<ModelProfile> {
   await ensureLoaded();
-  const index = profiles.findIndex((p) => p.key === key);
-  const next: ModelProfile = {
-    key,
-    source: PROFILE_SOURCE_TOOL,
-    createdAt: profiles[index]?.createdAt ?? now,
-    updatedAt: now,
-    ...fields,
-  };
-  const list = [...profiles];
-  if (index === -1) list.push(next);
-  else list[index] = next;
-  await writeProfilesFile(list);
-  profiles = list;
-  return { ...next };
+  return serialized(async () => {
+    const index = profiles.findIndex((p) => p.key === key);
+    const next: ModelProfile = {
+      key,
+      source: PROFILE_SOURCE_TOOL,
+      createdAt: profiles[index]?.createdAt ?? now,
+      updatedAt: now,
+      ...fields,
+    };
+    const list = [...profiles];
+    if (index === -1) list.push(next);
+    else list[index] = next;
+    await writeProfilesFile(list);
+    profiles = list;
+    return { ...next };
+  });
 }
 
 /** Remove the profile of `key`. False when there is none (nothing is written). */
 export async function deleteProfile(key: string): Promise<boolean> {
   await ensureLoaded();
-  const list = profiles.filter((p) => p.key !== key);
-  if (list.length === profiles.length) return false;
-  await writeProfilesFile(list);
-  profiles = list;
-  return true;
+  return serialized(async () => {
+    const list = profiles.filter((p) => p.key !== key);
+    if (list.length === profiles.length) return false;
+    await writeProfilesFile(list);
+    profiles = list;
+    return true;
+  });
 }
 
 // ---- session entry ----------------------------------------------------------
