@@ -301,11 +301,13 @@ export interface ProfileTransition {
  * keeps what the profile leaves. A model without a profile gets every
  * recorded tool back.
  *
- * Thinking level: a profile that names one installs it and keeps the level
- * that was active before the FIRST one did. When a model without a profile
- * level takes over, that earlier level is restored — unless the active level
- * is no longer the profile's (the owner changed it), because an owner's
- * choice outranks the restore. Pure.
+ * Thinking level: a profile that names one installs it and records the level
+ * to return to. While the level of the profile before it is still active,
+ * that is the level from before the FIRST profile level. A level the owner
+ * set by hand takes its place: an owner's choice outranks the restore. When
+ * a model without a profile level takes over, the recorded level is
+ * restored, unless the owner changed the level under the profile.
+ * Pure.
  */
 export function planTransition(
   current: AppliedRemovals,
@@ -320,7 +322,13 @@ export function planTransition(
   if (profile?.thinkingLevel !== undefined) {
     next.thinking = {
       level: profile.thinkingLevel,
-      previous: current.thinking?.previous ?? activeLevel,
+      // The earlier level counts only while it is still under the profile's
+      // level: else the owner changed it by hand, and that level is the one
+      // to come back to.
+      previous:
+        current.thinking !== undefined && activeLevel === current.thinking.level
+          ? current.thinking.previous
+          : activeLevel,
     };
   }
   let setLevel: ThinkingLevel | undefined;

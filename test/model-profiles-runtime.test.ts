@@ -495,6 +495,25 @@ describe("thinking level set and restored", () => {
       thinking: { level: "high", previous: "low" },
     });
   });
+
+  it("a level the owner set by hand is also the baseline of the NEXT profile level", async () => {
+    sidecar(
+      stored("test/cheap", { thinkingLevel: "high" }),
+      stored("test/fast", { thinkingLevel: "max" }),
+    );
+    const f = fakePi([...BASE], "medium");
+    await startCtx(CHEAP).start(f.pi);
+    expect(f.setLevels).toEqual(["high"]);
+    f.state.level = "low"; // the owner's choice outranks the restore
+    await onModelSelect(f.pi, FAST, () => {});
+    expect(f.setLevels).toEqual(["high", "max"]);
+    expect(f.entries.at(-1)?.data).toEqual({
+      removedTools: [],
+      thinking: { level: "max", previous: "low" },
+    });
+    await onModelSelect(f.pi, FULL, () => {});
+    expect(f.setLevels).toEqual(["high", "max", "low"]);
+  });
 });
 
 describe("the prompt patch changes only the allowed sections", () => {
