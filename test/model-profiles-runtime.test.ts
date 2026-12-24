@@ -1,0 +1,796 @@
+// Model profiles, the SESSION half (docs/PLAN-model-profiles.md, section 9):
+// what runs at session_start, on a model switch and at before_agent_start —
+// apply and restore, the `harness-profile` session entry that survives a
+// restart, the thinking level, the prompt patch against Pi's real section
+// builder, the sidecar round trip through the tool, `/harness profiles`, and
+// the registration of the entry points. The pure half (key rule, validator,
+// file format, planners) is test/model-profiles.test.ts.
+//
+// A fake pi holds the three things a transition touches — the active tools,
+// the thinking level and the session entries — so every assertion below is
+// "which call reached pi, with what". The sidecar is a temp file per test.
+
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import continualHarness from "../src/entry.js";
+import { runHarnessCommand } from "../src/harness.js";
+import {
+  PROFILE_ENTRY,
+  applyProfileToRun,
+  currentModelKey,
+  deleteProfile,
+  executeModelProfile,
+  getAppliedRemovals,
+  listProfiles,
+  loadProfiles,
+  onModelSelect,
+  profilesLoadWarning,
+  putProfile,
+  readAppliedEntry,
+  resetProfiles,
+  setProfilesPath,
+  startProfiles,
+  type ModelLike,
+} from "../src/profile-runtime.js";
+import {
+  PROFILE_SOURCE_TOOL,
+  serializeProfilesFile,
+  type ModelProfile,
+  type ProfileFields,
+  type ThinkingLevel,
+} from "../src/profiles.js";
+import { MODEL_PROFILE_TOOL, THINKING_LEVEL_VALUES } from "../src/schemas.js";
+import { registerTools } from "../src/tools.js";
+
+type Handler = (event?: unknown, ctx?: unknown) => unknown | Promise<unknown>;
+type Entry = { type: string; customType: string; data: unknown };
+type Notification = { msg: string; level: string };
+
+/** The tools of a session without profiles. model_profile is among them. */
+const BASE = ["read", "bash", "edit", "write", MODEL_PROFILE_TOOL];
+/** Tools of the baseline MCP server "legacy". */
+const LEGACY = ["mcp__legacy__ls", "mcp__legacy__get"];
+
+const CHEAP: ModelLike = { provider: "test", id: "cheap" };
+const FULL: ModelLike = { provider: "test", id: "full" };
+const FAST: ModelLike = { provider: "test", id: "fast" };
+
+const stored = (key: string, fields: ProfileFields = {}): ModelProfile => ({
+  key,
+  source: PROFILE_SOURCE_TOOL,
+  createdAt: 1,
+  updatedAt: 2,
+  ...fields,
+});
+
+/** Tool lists as Pi treats them: a set, so the order of a restore is free. */
+const sets = (lists: string[][]): string[][] => lists.map((l) => [...l].sort());
+
+const entry = (data: unknown): Entry => ({ type: "custom", customType: PROFILE_ENTRY, data });
+
+/** A pi that records every call a profile transition can make. `state` is
+ *  what pi hands back: the active tools, the thinking level and the names of
+ *  the registered tools (`getAllTools`, for the tool's no-effect notes). */
+function fakePi(activeTools: string[], level: ThinkingLevel = "medium") {
+  const state = { active: [...activeTools], level, registered: [...activeTools] };
+  const handlers = new Map<string, Handler[]>();
+  const tools = new Map<string, Record<string, unknown>>();
+  const registrations: string[] = [];
+  const entries: Entry[] = [];
+  const setTools: string[][] = [];
+  const setLevels: ThinkingLevel[] = [];
+  const pi = {
+    on: (ev: string, h: Handler) => {
+      handlers.set(ev, [...(handlers.get(ev) ?? []), h]);
+    },
+    registerTool: (def: Record<string, unknown>) => {
+      registrations.push(def.name as string);
+      tools.set(def.name as string, def);
+    },
+    registerCommand: () => {},
+    appendEntry: (customType: string, data: unknown) => {
+      entries.push({ type: "custom", customType, data });
+    },
+    getActiveTools: () => [...state.active],
+    setActiveTools: (names: string[]) => {
+      setTools.push(names);
+      state.active = [...names];
+    },
+    getAllTools: () => state.registered.map((name) => ({ name })),
+    getThinkingLevel: () => state.level,
+    setThinkingLevel: (next: ThinkingLevel) => {
+      setLevels.push(next);
+      state.level = next;
+    },
+  };
+  return {
+    pi: pi as unknown as ExtensionAPI,
+    handlers,
+    tools,
+    registrations,
+    entries,
+    setTools,
+    setLevels,
+    state,
+  };
+}
+
+/** A session_start ctx: the model Pi selected and the session branch. */
+function startCtx(model: ModelLike | undefined, branch: unknown[] = []) {
+  const notifications: Notification[] = [];
+  const ctx = {
+    model,
+    ui: {
+      notify: (msg: string, level: "error" | "info" | "warning" = "info"): void => {
+        notifications.push({ msg, level });
+      },
+    },
+    sessionManager: { getBranch: () => branch },
+  };
+  return {
+    ctx,
+    notifications,
+    start: (pi: ExtensionAPI): Promise<void> => startProfiles(pi, ctx),
+  };
+}
+
+/** A ctx for the /harness command: only `ui.notify` is reached. */
+function commandCtx() {
+  const notifications: Notification[] = [];
+  const ctx = {
+    ui: {
+      notify: (msg: string, level: "error" | "info" | "warning" = "info"): void => {
+        notifications.push({ msg, level });
+      },
+    },
+  };
+  return { ctx: ctx as unknown as ExtensionCommandContext, notifications };
+}
+
+// ---- the sidecar (a temp file per test) --------------------------------------
+
+let dir: string;
+let path: string;
+
+beforeEach(() => {
+  resetProfiles();
+  dir = mkdtempSync(join(tmpdir(), "pi-ch-profiles-"));
+  path = join(dir, "harness-state.profiles.json");
+  setProfilesPath(path);
+});
+
+afterEach(() => {
+  rmSync(dir, { recursive: true, force: true });
+});
+
+/** The sidecar as an earlier session left it. */
+function sidecar(...profiles: ModelProfile[]): void {
+  writeFileSync(path, serializeProfilesFile(profiles), "utf8");
+}
+
+const readSidecar = (): { version: number; profiles: ModelProfile[] } =>
+  JSON.parse(readFileSync(path, "utf8"));
+
+// ---- the model_profile tool, called directly ---------------------------------
+
+interface Result {
+  content: Array<{ text: string }>;
+  details: { result: Record<string, unknown>; notes: string[] };
+}
+
+const text = (r: { content: unknown }): string =>
+  (r.content as Array<{ text?: string }>).map((c) => c.text ?? "").join("\n");
+
+/** Call the tool through a registered definition. */
+function through(tool: Record<string, unknown> | undefined, params: unknown): Promise<Result> {
+  const execute = tool?.execute as unknown as (id: unknown, p: unknown) => Promise<Result>;
+  return execute(undefined, params);
+}
+
+// ---- Pi's system prompt builder (the oracle of the prompt patch) -------------
+
+/** The slice of Pi's dist/core/system-prompt.js this file uses. The two
+ *  functions are not package exports, so the test deep-imports them. */
+interface PromptOracle {
+  buildSystemPromptSections(input: Record<string, unknown>): Record<string, string>;
+  diffSystemPromptSections(
+    previous: Record<string, string>,
+    current: Record<string, string>,
+  ): Record<string, string | null> | undefined;
+}
+let oracle: Promise<PromptOracle> | undefined;
+function promptOracle(): Promise<PromptOracle> {
+  // vitest rewrites import.meta, so import.meta.resolve is not available here:
+  // the URL is built from this file, as test/model-groups.test.ts does.
+  oracle ??= import(
+    new URL(
+      "../node_modules/@earendil-works/pi-coding-agent/dist/core/system-prompt.js",
+      import.meta.url,
+    ).href
+  ) as Promise<PromptOracle>;
+  return oracle;
+}
+
+/** The sections a profile's run changed, by Pi's own diff. */
+async function changedKeys(before: Record<string, unknown>, after: object): Promise<string[]> {
+  const o = await promptOracle();
+  const previous = o.buildSystemPromptSections(before);
+  const current = o.buildSystemPromptSections(after as Record<string, unknown>);
+  return Object.keys(o.diffSystemPromptSections(previous, current) ?? {}).sort();
+}
+
+/** One run's prompt options as Pi hands them to before_agent_start. `cwd`
+ *  and `toolSnippets` are not profile fields: they prove the patch spares
+ *  them. */
+function runOptions() {
+  return {
+    appendSystemPrompt: "OWNER TEXT",
+    contextFiles: [
+      { path: "/p/AGENTS.md", content: "a" },
+      { path: "/p/notes/TODO.md", content: "t" },
+    ],
+    skills: [
+      { name: "svelte5", description: "s", filePath: "/skills/svelte5/SKILL.md" },
+      { name: "android", description: "a", filePath: "/skills/android/SKILL.md" },
+    ],
+    selectedTools: [...BASE],
+    cwd: "/p",
+    toolSnippets: { read: "r", bash: "b", edit: "e", write: "w" },
+  };
+}
+
+/** The sections Pi builds for options that a profile never touched. */
+const untouched = (): Record<string, unknown> => runOptions();
+
+describe("apply at session_start", () => {
+  it("is quiet without a profile and without a recorded entry: no call reaches pi", async () => {
+    const f = fakePi([...BASE, ...LEGACY]);
+    const { notifications, start } = startCtx(CHEAP);
+    await start(f.pi);
+    expect(f.setTools).toEqual([]);
+    expect(f.setLevels).toEqual([]);
+    expect(f.entries).toEqual([]);
+    expect(notifications).toEqual([]);
+    expect(getAppliedRemovals()).toEqual({ removedTools: [] });
+    expect(currentModelKey()).toBe("test/cheap");
+  });
+
+  it("applies the profile of ctx.model before the first run and records what it took away", async () => {
+    sidecar(
+      stored("test/cheap", {
+        appendSystem: "Be terse.",
+        tools: { deny: ["write"] },
+        mcp: { disable: ["legacy"] },
+        thinkingLevel: "high",
+      }),
+    );
+    const f = fakePi([...BASE, ...LEGACY]);
+    const { notifications, start } = startCtx(CHEAP);
+    await start(f.pi);
+    expect(f.setTools).toEqual([["read", "bash", "edit", MODEL_PROFILE_TOOL]]);
+    expect(f.setLevels).toEqual(["high"]);
+    const applied = {
+      removedTools: ["write", ...LEGACY],
+      thinking: { level: "high", previous: "medium" },
+    };
+    expect(f.entries).toEqual([entry(applied)]);
+    expect(getAppliedRemovals()).toEqual(applied);
+    expect(notifications).toEqual([]);
+  });
+
+  it("warns once when the sidecar is unusable, and applies nothing", async () => {
+    writeFileSync(path, "{ not json", "utf8");
+    const f = fakePi([...BASE]);
+    const { notifications, start } = startCtx(CHEAP);
+    await start(f.pi);
+    expect(f.setTools).toEqual([]);
+    expect(f.entries).toEqual([]);
+    expect(notifications).toEqual([
+      {
+        msg: `Continual Harness: model profiles: ${path} it is not valid JSON. No profile applies until the file is fixed.`,
+        level: "warning",
+      },
+    ]);
+    expect(profilesLoadWarning()).toBe(
+      "it is not valid JSON. No profile applies until the file is fixed.",
+    );
+    expect(listProfiles()).toEqual([]);
+  });
+
+  it("says the same when the file cannot be read at all", async () => {
+    mkdirSync(path);
+    mkdirSync(join(path, "occupied"));
+    const { notifications, start } = startCtx(CHEAP);
+    await start(fakePi([...BASE]).pi);
+    expect(notifications).toHaveLength(1);
+    expect(notifications[0]?.msg).toContain(`${path} it could not be read (`);
+    expect(notifications[0]?.level).toBe("warning");
+  });
+});
+
+describe("tool application and restoration on model switch", () => {
+  it("a model without a profile gets the recorded tools back; the profile applies again on the way back", async () => {
+    sidecar(stored("test/cheap", { tools: { allow: ["read", "bash"] } }));
+    const f = fakePi([...BASE, ...LEGACY]);
+    await startCtx(CHEAP).start(f.pi);
+    const removed = ["edit", "write", ...LEGACY];
+    expect(f.setTools).toEqual([["read", "bash", MODEL_PROFILE_TOOL]]);
+    expect(f.entries).toEqual([entry({ removedTools: removed })]);
+
+    await onModelSelect(f.pi, FULL, () => {});
+    expect(sets(f.setTools)).toEqual(
+      sets([
+        ["read", "bash", MODEL_PROFILE_TOOL],
+        [...BASE, ...LEGACY],
+      ]),
+    );
+    expect(f.entries).toEqual([entry({ removedTools: removed }), entry({ removedTools: [] })]);
+    expect(getAppliedRemovals()).toEqual({ removedTools: [] });
+    expect(currentModelKey()).toBe("test/full");
+
+    await onModelSelect(f.pi, CHEAP, () => {});
+    expect(sets(f.setTools)).toEqual(
+      sets([
+        ["read", "bash", MODEL_PROFILE_TOOL],
+        [...BASE, ...LEGACY],
+        ["read", "bash", MODEL_PROFILE_TOOL],
+      ]),
+    );
+    expect(f.entries).toEqual([
+      entry({ removedTools: removed }),
+      entry({ removedTools: [] }),
+      entry({ removedTools: removed }),
+    ]);
+  });
+
+  it("a switch that changes nothing reaches pi with neither tools nor entry", async () => {
+    sidecar(stored("test/*", { tools: { deny: ["write"] } }));
+    const f = fakePi([...BASE]);
+    await startCtx(CHEAP).start(f.pi);
+    expect(f.entries).toHaveLength(1);
+    await onModelSelect(f.pi, FULL, () => {});
+    expect(f.setTools).toHaveLength(1);
+    expect(f.entries).toHaveLength(1);
+    expect(currentModelKey()).toBe("test/full");
+  });
+});
+
+describe("MCP application and restoration", () => {
+  it("mcp.disable hides every tool of the server, and only while the profile applies", async () => {
+    sidecar(stored("test/cheap", { mcp: { disable: ["my-server"] } }));
+    const f = fakePi([...BASE, "mcp__my_server__ls", "mcp__other__ls"]);
+    await startCtx(CHEAP).start(f.pi);
+    expect(f.setTools).toEqual([[...BASE, "mcp__other__ls"]]);
+    expect(getAppliedRemovals()).toEqual({ removedTools: ["mcp__my_server__ls"] });
+
+    await onModelSelect(f.pi, FULL, () => {});
+    expect(sets(f.setTools)).toEqual(
+      sets([
+        [...BASE, "mcp__other__ls"],
+        [...BASE, "mcp__my_server__ls", "mcp__other__ls"],
+      ]),
+    );
+    expect(getAppliedRemovals()).toEqual({ removedTools: [] });
+  });
+});
+
+describe("resume after a restart through the session entry", () => {
+  const profiled = ["read", "bash", "edit", MODEL_PROFILE_TOOL, ...LEGACY];
+
+  it("restores exactly what the entry names, although Pi replayed the profiled loadout", async () => {
+    sidecar(stored("test/cheap", { tools: { deny: ["write"] } }));
+    const first = fakePi([...BASE, ...LEGACY]);
+    await startCtx(CHEAP).start(first.pi);
+    expect(first.setTools).toEqual([profiled]);
+
+    // Session 2: a fresh module state; Pi starts with the tools it replayed.
+    resetProfiles();
+    const second = fakePi(profiled);
+    await startCtx(FULL, first.entries).start(second.pi);
+    expect(sets(second.setTools)).toEqual(sets([[...BASE, ...LEGACY]]));
+    expect(second.entries).toEqual([entry({ removedTools: [] })]);
+  });
+
+  it("keeps the profile of the resumed model without a second entry", async () => {
+    sidecar(stored("test/cheap", { tools: { deny: ["write"] } }));
+    const first = fakePi([...BASE]);
+    await startCtx(CHEAP).start(first.pi);
+    resetProfiles();
+    const second = fakePi(profiled);
+    await startCtx(CHEAP, first.entries).start(second.pi);
+    expect(second.setTools).toEqual([]);
+    expect(second.entries).toEqual([]);
+    expect(getAppliedRemovals()).toEqual({ removedTools: ["write"] });
+  });
+
+  it("restores nothing without an entry: Pi's replayed loadout stays as it is", async () => {
+    const f = fakePi(profiled);
+    await startCtx(FULL).start(f.pi);
+    expect(f.setTools).toEqual([]);
+    expect(f.entries).toEqual([]);
+  });
+
+  it("readAppliedEntry: the last valid harness-profile entry of the branch wins", () => {
+    const foreign = { type: "custom", customType: "harness-state", data: { removedTools: ["w"] } };
+    expect(readAppliedEntry([])).toBeUndefined();
+    expect(readAppliedEntry([null, undefined, foreign])).toBeUndefined();
+    expect(readAppliedEntry([entry({ removedTools: "write" })])).toBeUndefined();
+    expect(
+      readAppliedEntry([entry({ removedTools: ["write"] }), entry({ removedTools: [] })]),
+    ).toEqual({ removedTools: [] });
+    expect(
+      readAppliedEntry([
+        entry({ removedTools: ["write", "write"], thinking: { level: "high", previous: "low" } }),
+      ]),
+    ).toEqual({ removedTools: ["write"], thinking: { level: "high", previous: "low" } });
+    expect(
+      readAppliedEntry([entry({ removedTools: [], thinking: { level: "ultra" } })]),
+    ).toBeUndefined();
+  });
+});
+
+describe("thinking level set and restored", () => {
+  it("installs the level of each of Pi's seven values", async () => {
+    for (const level of THINKING_LEVEL_VALUES) {
+      resetProfiles();
+      sidecar(stored("test/cheap", { thinkingLevel: level }));
+      const f = fakePi([...BASE], level === "off" ? "max" : "off");
+      await startCtx(CHEAP).start(f.pi);
+      expect(f.setLevels, level).toEqual([level]);
+      expect(f.entries, level).toEqual([
+        entry({ removedTools: [], thinking: { level, previous: level === "off" ? "max" : "off" } }),
+      ]);
+    }
+  });
+
+  it("a model without a profile level gets the level from before the FIRST profile back", async () => {
+    sidecar(
+      stored("test/cheap", { thinkingLevel: "high" }),
+      stored("test/fast", { thinkingLevel: "max" }),
+    );
+    const f = fakePi([...BASE], "medium");
+    const notes: string[] = [];
+    await startCtx(CHEAP).start(f.pi);
+    expect(f.setLevels).toEqual(["high"]);
+    await onModelSelect(f.pi, FAST, (m) => notes.push(m));
+    expect(f.setLevels).toEqual(["high", "max"]);
+    expect(f.entries.at(-1)?.data).toEqual({
+      removedTools: [],
+      thinking: { level: "max", previous: "medium" },
+    });
+    await onModelSelect(f.pi, FULL, (m) => notes.push(m));
+    expect(f.setLevels).toEqual(["high", "max", "medium"]);
+    expect(f.state.level).toBe("medium");
+    expect(f.entries.at(-1)?.data).toEqual({ removedTools: [] });
+    expect(getAppliedRemovals()).toEqual({ removedTools: [] });
+    expect(notes).toEqual([]);
+  });
+
+  it("is not restored after the owner changed the level under the profile", async () => {
+    sidecar(stored("test/cheap", { thinkingLevel: "high" }));
+    const f = fakePi([...BASE], "medium");
+    await startCtx(CHEAP).start(f.pi);
+    expect(f.setLevels).toEqual(["high"]);
+    f.state.level = "low"; // the owner's choice outranks the restore
+    await onModelSelect(f.pi, FULL, () => {});
+    expect(f.setLevels).toEqual(["high"]);
+    expect(f.state.level).toBe("low");
+    // The record drops the level: a later switch has nothing to restore.
+    expect(f.entries.at(-1)?.data).toEqual({ removedTools: [] });
+    await onModelSelect(f.pi, CHEAP, () => {});
+    expect(f.setLevels).toEqual(["high", "high"]);
+    expect(f.entries.at(-1)?.data).toEqual({
+      removedTools: [],
+      thinking: { level: "high", previous: "low" },
+    });
+  });
+});
+
+describe("the prompt patch changes only the allowed sections", () => {
+  const ALLOWED = ["addendum", "project_context", "skills", "tools", "rules"];
+
+  it("touches only addendum, project_context, skills, tools and rules", async () => {
+    const f = fakePi([...BASE]);
+    const cases: Array<[ProfileFields, string[]]> = [
+      [{ appendSystem: "Be terse." }, ["addendum"]],
+      [{ contextFiles: ["TODO.md"] }, ["project_context"]],
+      [{ skills: { hide: ["android"] } }, ["skills"]],
+      [{ tools: { allow: ["read"] } }, ["rules", "tools"]],
+    ];
+    for (const [fields, keys] of cases) {
+      sidecar(stored("test/cheap", fields));
+      await loadProfiles();
+      const options = runOptions();
+      applyProfileToRun(f.pi, options, CHEAP, () => {});
+      expect(await changedKeys(untouched(), options), JSON.stringify(fields)).toEqual(keys);
+    }
+  });
+
+  it("never preamble, docs or cwd, with every field set at once", async () => {
+    sidecar(
+      stored("test/cheap", {
+        appendSystem: "Be terse.",
+        contextFiles: ["TODO.md"],
+        skills: { show: ["svelte5"] },
+        tools: { allow: ["read", "bash"] },
+        mcp: { disable: ["legacy"] },
+      }),
+    );
+    await loadProfiles();
+    const options = runOptions();
+    applyProfileToRun(fakePi([...BASE]).pi, options, CHEAP, () => {});
+    const keys = await changedKeys(untouched(), options);
+    expect(keys).toEqual(["addendum", "project_context", "skills", "tools"]);
+    expect(keys.every((k) => ALLOWED.includes(k))).toBe(true);
+    expect(options.cwd).toBe("/p");
+    expect(options.appendSystemPrompt).toBe(
+      `OWNER TEXT\n\n<model-profile source="tool" key="test/cheap">\nBe terse.\n</model-profile>`,
+    );
+  });
+});
+
+describe("no profile is byte-identical", () => {
+  it("a run without a profile gets the same options and prompt, and pi is not called", async () => {
+    const f = fakePi([...BASE]);
+    const options = runOptions();
+    const snapshot = JSON.stringify(options);
+    applyProfileToRun(f.pi, options, FULL, () => {});
+    expect(JSON.stringify(options)).toBe(snapshot);
+    expect(await changedKeys(JSON.parse(snapshot), options)).toEqual([]);
+    expect(f.setTools).toEqual([]);
+    expect(f.setLevels).toEqual([]);
+    expect(f.entries).toEqual([]);
+  });
+
+  it("an empty profile, or one that removes nothing active, leaves the prompt alone", async () => {
+    const f = fakePi([...BASE]);
+    const quiet: ProfileFields[] = [{}, { mcp: { disable: ["legacy"] }, thinkingLevel: "low" }];
+    for (const fields of quiet) {
+      sidecar(stored("test/cheap", fields));
+      await loadProfiles();
+      const options = runOptions();
+      applyProfileToRun(f.pi, options, CHEAP, () => {});
+      expect(await changedKeys(untouched(), options), JSON.stringify(fields)).toEqual([]);
+    }
+    expect(f.setTools).toEqual([]);
+  });
+
+  it("the same profile renders the same prompt on every run", async () => {
+    sidecar(stored("test/cheap", { appendSystem: "Be terse.", skills: { hide: ["android"] } }));
+    await loadProfiles();
+    const first = runOptions();
+    const second = runOptions();
+    const f = fakePi([...BASE]);
+    applyProfileToRun(f.pi, first, CHEAP, () => {});
+    applyProfileToRun(f.pi, second, CHEAP, () => {});
+    expect(JSON.stringify(second)).toBe(JSON.stringify(first));
+    expect(f.setTools).toEqual([]);
+    expect(f.entries).toHaveLength(0); // nothing is removed, so nothing is recorded
+  });
+});
+
+describe("put, get, delete round trip on a temp sidecar", () => {
+  it("stores through the tool, reads back through get and list, and deletes", async () => {
+    const f = fakePi([...BASE]);
+    expect(existsSync(path)).toBe(false);
+    const none = await executeModelProfile({ action: "list" }, f.pi);
+    expect(text(none)).toBe("No profiles. No model is known yet, so no profile is in effect.");
+    expect(none.details.result).toEqual({ profiles: [], effective: "" });
+    expect(existsSync(path)).toBe(false); // nothing is written for a read
+
+    const put = await executeModelProfile(
+      {
+        action: "put",
+        key: "test/cheap",
+        profile: { appendSystem: "Be terse.", tools: { deny: ["write"] } },
+      },
+      f.pi,
+    );
+    expect(text(put)).toMatch(
+      /^Stored the profile of "test\/cheap"\. It applies at the next run or model switch\.\ntest\/cheap \(tool, updated \S+\) appendSystem 9 chars; tools\.deny write$/,
+    );
+    expect(put.details.notes).toEqual([]); // "write" is registered: the entry has an effect
+    expect(text(put)).not.toContain("No effect:");
+    const file = readSidecar();
+    expect(file.version).toBe(1);
+    expect(file.profiles).toEqual([
+      {
+        key: "test/cheap",
+        source: "tool",
+        createdAt: expect.any(Number),
+        updatedAt: expect.any(Number),
+        appendSystem: "Be terse.",
+        tools: { deny: ["write"] },
+      },
+    ]);
+    const [profile] = file.profiles;
+    expect(profile?.createdAt).toBe(profile?.updatedAt);
+
+    const got = await executeModelProfile({ action: "get", key: "test/cheap" }, f.pi);
+    expect(got.details.result).toEqual({ profile });
+    expect(text(await executeModelProfile({ action: "get", key: "test/full" }, f.pi))).toBe(
+      'No profile for "test/full".',
+    );
+    await startCtx(CHEAP).start(f.pi); // now a model is known: list names it and the effective profile
+    const list = await executeModelProfile({ action: "list" }, f.pi);
+    expect(list.details.result).toEqual({
+      profiles: [profile],
+      activeModel: "test/cheap",
+      effective: "test/cheap",
+    });
+    expect(text(list)).toContain("Active model: test/cheap. Effective profile: test/cheap.");
+
+    const removed = await executeModelProfile({ action: "delete", key: "test/cheap" }, f.pi);
+    expect(removed.details.result).toEqual({ key: "test/cheap", deleted: true });
+    expect(readSidecar().profiles).toEqual([]);
+    expect(listProfiles()).toEqual([]);
+    expect(text(await executeModelProfile({ action: "get", key: "test/cheap" }, f.pi))).toBe(
+      'No profile for "test/cheap".',
+    );
+    const again = await executeModelProfile({ action: "delete", key: "test/cheap" }, f.pi);
+    expect(again.details.result).toEqual({ key: "test/cheap", deleted: false });
+  });
+
+  it("a put replaces the profile and keeps its createdAt", async () => {
+    const first = await putProfile("test/cheap", { appendSystem: "a" }, 1000);
+    const second = await putProfile("test/cheap", { thinkingLevel: "low" }, 2000);
+    expect(first.createdAt).toBe(1000);
+    expect(second).toEqual({
+      key: "test/cheap",
+      source: "tool",
+      createdAt: 1000,
+      updatedAt: 2000,
+      thinkingLevel: "low",
+    });
+    expect(readSidecar().profiles).toEqual([second]);
+    expect(await deleteProfile("test/full")).toBe(false);
+    expect(await deleteProfile("test/cheap")).toBe(true);
+    expect(readSidecar().profiles).toEqual([]);
+  });
+
+  it("a rejected call names the field and writes nothing", async () => {
+    const f = fakePi([...BASE]);
+    const typo = await executeModelProfile({ action: "put", key: "test/cheap" }, f.pi);
+    expect(typo.details.result).toEqual({ error: "profile must be an object" });
+    expect(text(typo)).toBe("model_profile: profile must be an object");
+    expect(existsSync(path)).toBe(false);
+  });
+
+  it("a failed write changes nothing and says so", async () => {
+    await putProfile("test/cheap", { appendSystem: "a" });
+    rmSync(path);
+    mkdirSync(path);
+    mkdirSync(join(path, "occupied")); // the rename onto a directory fails on every platform
+    const f = fakePi([...BASE]);
+    const failed = await executeModelProfile(
+      { action: "put", key: "test/full", profile: {} },
+      f.pi,
+    );
+    expect(text(failed)).toMatch(
+      /^model_profile: the profile file could not be written, nothing changed: /,
+    );
+    expect(typeof failed.details.result.error).toBe("string");
+    expect(listProfiles().map((p) => p.key)).toEqual(["test/cheap"]);
+    expect(readdirSync(join(path, "occupied"))).toEqual([]); // no temp file is left behind
+  });
+});
+
+describe("enable on a baseline server is a no-op with a note", () => {
+  it("mcp.enable cannot add a server: the note says so and no tool is removed", async () => {
+    const tools = [...BASE, "mcp__fs__read", ...LEGACY]; // fs and legacy are baseline servers (mcp.json)
+    const f = fakePi(tools);
+    const put = await executeModelProfile(
+      { action: "put", key: "test/cheap", profile: { mcp: { enable: ["fs"] } } },
+      f.pi,
+    );
+    expect(put.details.notes).toEqual(['mcp.enable "fs": a profile cannot add an MCP server']);
+    expect(text(put)).toContain('No effect: mcp.enable "fs": a profile cannot add an MCP server');
+
+    await startCtx(CHEAP).start(f.pi);
+    expect(f.setTools).toEqual([]);
+    expect(f.entries).toEqual([]);
+    expect(f.state.active).toEqual(tools);
+    expect(getAppliedRemovals()).toEqual({ removedTools: [] });
+  });
+
+  it("names the entries that match no registered tool", async () => {
+    const put = await executeModelProfile(
+      {
+        action: "put",
+        key: "test/cheap",
+        profile: {
+          tools: { allow: ["read", "bash"], deny: ["nope"] },
+          mcp: { disable: ["ghost"] },
+        },
+      },
+      fakePi([...BASE]).pi,
+    );
+    expect(put.details.notes).toEqual([
+      'tools.deny "nope": matches no registered tool',
+      'mcp.disable "ghost": no tool of that server is registered',
+    ]);
+  });
+});
+
+describe("/harness profiles lists", () => {
+  it("every profile, the one in effect, and what it removes right now", async () => {
+    sidecar(stored("test/cheap", { appendSystem: "Be terse.", tools: { deny: ["write"] } }));
+    const f = fakePi([...BASE]);
+    await startCtx(CHEAP).start(f.pi);
+    const { ctx, notifications } = commandCtx();
+    await runHarnessCommand(f.pi, "profiles", ctx);
+    expect(notifications).toEqual([
+      {
+        level: "info",
+        msg: [
+          `1 model profile(s) in ${path}:`,
+          "test/cheap (tool, updated 1970-01-01T00:00:00.002Z) appendSystem 9 chars; tools.deny write",
+          "Active model: test/cheap. Effective profile: test/cheap.",
+          "Applied now: tools removed write.",
+          "Change a profile with the model_profile tool; it applies at the next run or model switch.",
+        ].join("\n"),
+      },
+    ]);
+  });
+
+  it("says so when there are none, with the warning of an unusable sidecar", async () => {
+    writeFileSync(path, "[]", "utf8");
+    const { ctx, notifications } = commandCtx();
+    await runHarnessCommand(fakePi([...BASE]).pi, "profiles", ctx);
+    expect(notifications).toHaveLength(1);
+    const msg = notifications[0]?.msg ?? "";
+    expect(msg).toContain("No model profiles.");
+    expect(msg).toContain(`Warning: ${path} it is not an object with a "profiles" array.`);
+    expect(msg).toContain("Active model: none known yet.");
+    expect(msg).toContain("Applied now: no tool removed.");
+  });
+});
+
+describe("model_select is registered exactly once", () => {
+  it("the entry registers one handler, and it applies the profile of the new model", async () => {
+    sidecar(stored("test/fast", { tools: { deny: ["edit"] } }));
+    const f = fakePi([...BASE]);
+    await startCtx(CHEAP).start(f.pi);
+    continualHarness(f.pi);
+    const handlers = f.handlers.get("model_select") ?? [];
+    expect(handlers).toHaveLength(1);
+    const { ctx } = startCtx(FAST);
+    await handlers[0]?.({ type: "model_select", model: FAST, previousModel: CHEAP }, ctx);
+    expect(f.setTools).toEqual([["read", "bash", "write", MODEL_PROFILE_TOOL]]);
+    expect(currentModelKey()).toBe("test/fast");
+  });
+});
+
+describe("model_profile is registered", () => {
+  it("registerTools registers it once, next to the two harness tools, and its execute reaches the sidecar", async () => {
+    const f = fakePi([...BASE]);
+    registerTools(f.pi);
+    expect(f.registrations).toEqual(["harness_list", "harness_mutate", MODEL_PROFILE_TOOL]);
+    const tool = f.tools.get(MODEL_PROFILE_TOOL);
+    expect(tool?.name).toBe(MODEL_PROFILE_TOOL);
+
+    const storedNow = await through(tool, {
+      action: "put",
+      key: "test/cheap",
+      profile: { appendSystem: "Be terse." },
+    });
+    expect(text(storedNow)).toContain('Stored the profile of "test/cheap".');
+    expect(readSidecar().profiles.map((p) => p.key)).toEqual(["test/cheap"]);
+    expect(text(await through(tool, { action: "list" }))).toContain("test/cheap (tool, updated ");
+    // The entry registers the same definition once more, for production pi.
+    const entry_ = fakePi([...BASE]);
+    continualHarness(entry_.pi);
+    expect(entry_.registrations.filter((name) => name === MODEL_PROFILE_TOOL)).toHaveLength(1);
+  });
+});
