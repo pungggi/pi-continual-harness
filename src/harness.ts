@@ -459,7 +459,7 @@ export async function runHarnessCommand(
       await handleList(ctx, rest);
       return;
     case "profiles":
-      handleProfiles(ctx);
+      await handleProfiles(ctx);
       return;
     default:
       await handleStatus(ctx);
