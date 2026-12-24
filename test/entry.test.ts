@@ -43,9 +43,13 @@ describe("extension factory registration", () => {
     expect(handlers.get("session_start")).toHaveLength(1);
     expect(handlers.get("before_agent_start")).toHaveLength(1);
     expect(handlers.get("context_with_system")).toHaveLength(1);
+    // Model profiles: the model switch hook is registered here and only here
+    // (session_start applies through the lifecycle handler, the per-run
+    // re-filter through the one before_agent_start handler above).
+    expect(handlers.get("model_select")).toHaveLength(1);
     // Exactly the TURN_END_CHAIN, in order.
     expect(handlers.get("turn_end")).toHaveLength(TURN_END_CHAIN.length);
-    expect([...tools.keys()].sort()).toEqual(["harness_list", "harness_mutate"]);
+    expect([...tools.keys()].sort()).toEqual(["harness_list", "harness_mutate", "model_profile"]);
     expect([...commands.keys()].sort()).toEqual(["harness", "refine"]);
   });
 });

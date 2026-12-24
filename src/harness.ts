@@ -3,6 +3,7 @@
 //   /harness status [path]               counts + durable layer presence/mtime
 //   /harness list [-f] [--kind] [--scope] [--audience]
 //                                         read items: compact rows, -f = full text
+//   /harness profiles                   model profiles + the one in effect
 //   /harness export [path]               layered export (or full snapshot to path)
 //   /harness import [--prune] [path]     layered import (or single file from path)
 //   /harness move <id> <global|project>  move an item between durable layers
@@ -80,6 +81,7 @@ import { defaultLayerPaths } from "./durable.js";
 import { runHarnessCheck } from "./checks.js";
 import { handleSetup, PRESET_COMPLETIONS } from "./setup.js";
 import { buildIssuePrompt, crossPackageCandidates, crossPackageRefs } from "./issues.js";
+import { renderProfilesReport } from "./profile-runtime.js";
 
 /** One row of the /harness subcommand menu (label = name, value = name). */
 interface CompletionEntry {
@@ -107,6 +109,10 @@ const SUBCOMMANDS: CompletionEntry[] = [
     description: "Read items: compact rows, -f for full text (--kind/--scope/--audience filter)",
   },
   { name: "prune", description: "Decay & prune inactive items (--decay <days>)" },
+  {
+    name: "profiles",
+    description: "List model profiles and the one in effect for the active model (read-only)",
+  },
   { name: "keep", description: "Bump item importance (+0.1)" },
   { name: "drop", description: "Lower item importance (−0.1)" },
   { name: "move", description: "Move an item between durable scopes (global | project)" },
@@ -452,6 +458,9 @@ export async function runHarnessCommand(
     case "list":
       await handleList(ctx, rest);
       return;
+    case "profiles":
+      handleProfiles(ctx);
+      return;
     default:
       await handleStatus(ctx);
       return;
@@ -509,6 +518,7 @@ const ARG_SPECS: Record<string, ArgSpec> = {
   lessons: {},
   check: { maxPositionals: 1, positionalName: "item id" },
   "propose-issue": { maxPositionals: 1, positionalName: "item id" },
+  profiles: {},
 };
 
 /** Enforce `sub`'s argument grammar: every token must be a known flag, a
@@ -1530,6 +1540,17 @@ function handleLessons(ctx: ExtensionCommandContext): void {
     return;
   }
   ctx.ui.notify(digest, "info");
+}
+
+/** `/harness profiles` — every model profile, the one in effect for the
+ *  active model, and what it removes right now. Read-only: a profile changes
+ *  through the model_profile tool. */
+async function handleProfiles(ctx: ExtensionCommandContext): Promise<void> {
+  try {
+    ctx.ui.notify(await renderProfilesReport(), "info");
+  } catch (err) {
+    ctx.ui.notify(`/harness profiles: ${(err as Error).message}`, "error");
+  }
 }
 
 async function handleStatus(ctx: ExtensionCommandContext): Promise<void> {

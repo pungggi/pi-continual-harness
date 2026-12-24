@@ -707,6 +707,7 @@ describe("/harness command", () => {
       "status",
       "list",
       "prune",
+      "profiles",
       "keep",
       "drop",
       "move",
@@ -734,6 +735,7 @@ describe("/harness command", () => {
     ]);
     expect(((await complete("P")) as Array<{ value: string }>).map((i) => i.value)).toEqual([
       "prune",
+      "profiles",
       "push-mem",
       "propose-issue",
     ]);

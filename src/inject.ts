@@ -52,6 +52,7 @@ import { resolveBindingKey, branchEntries } from "./vmodel.js";
 import type { ComponentKind, HarnessItem, NormalizedProvenance } from "./types.js";
 import { DEFAULT_PROVENANCE } from "./types.js";
 import { visibilityOf, type VisibilityOptions } from "./audience.js";
+import { applyProfileToRun } from "./profile-runtime.js";
 
 const TITLES: Record<ComponentKind, string> = {
   prompt: "Self-improved prompt notes",
@@ -224,10 +225,16 @@ function appendToSystemContent(
 
 /** before_agent_start handler — see module header. Exported so the thin
  *  entry (entry.ts) can delegate here via dynamic import without paying this
- *  module's static graph at pi startup (issue #36). */
+ *  module's static graph at pi startup (issue #36).
+ *
+ * It is also the application point of the model profile in effect for this
+ *  run's model (docs/PLAN-model-profiles.md, section 6): the prompt half plus
+ *  the tool re-filter, which is what makes a put, a delete and a tool that
+ *  registered mid-run take effect at the next run. There is no second
+ *  before_agent_start handler for it on purpose. */
 export async function handleBeforeAgentStart(
   pi: ExtensionAPI,
-  _event: BeforeAgentStartEvent,
+  event: BeforeAgentStartEvent,
   ctx: ExtensionContext,
 ): Promise<void> {
   // Resolve the binding key under the configured policy. For a physical
@@ -244,6 +251,12 @@ export async function handleBeforeAgentStart(
   if (key) {
     adoptOrphans(key, makePersist(pi));
   }
+  // Model profile of THIS run's model (keyed by the selected model, not the
+  // binding key): appendSystem, context files and skills in the prompt, and
+  // the tool re-filter. Without a profile nothing is touched.
+  applyProfileToRun(pi, event.systemPromptOptions, ctx.model, (message) =>
+    ctx.ui.notify(message, "warning"),
+  );
 }
 
 /** context_with_system handler — see module header. Returns the owned
