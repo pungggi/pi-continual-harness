@@ -9,5 +9,5 @@ export const REFINE_COMMAND_DESCRIPTION =
 
 export const HARNESS_COMMAND_DESCRIPTION =
   "Durable harness-state I/O + importance hygiene " +
-  "(import · export · status · list · adopt · share · prune · keep · drop · push-mem — " +
+  "(import · export · status · list · adopt · share · prune · keep · drop · push-mem · profiles — " +
   "subcommands autocomplete as you type)";

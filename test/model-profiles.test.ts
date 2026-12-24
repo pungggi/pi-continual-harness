@@ -1,0 +1,952 @@
+// Model profiles, the PURE half (docs/PLAN-model-profiles.md, section 9): the
+// key rule, the boundary validator and its messages, the sidecar file format,
+// the active-tool planner, the prompt patch, the schema guard and the token
+// ceiling of the third tool. The session half (sidecar I/O, the session entry,
+// apply and restore) is test/model-profiles-runtime.test.ts.
+//
+// Every rule pinned here is one a model meets through `model_profile`: a
+// rejection names the field, an unchanged store rewrites a byte-identical file,
+// and no profile can lock the model out of its own profile tool.
+
+import { describe, expect, it } from "vitest";
+import { Type } from "typebox";
+import {
+  PROFILE_SOURCE_TOOL,
+  PROFILES_FILE_VERSION,
+  globToRegExp,
+  ineffectiveEntries,
+  isProfileKey,
+  matchesAny,
+  matchesGlob,
+  mcpToolPrefix,
+  normalizeProfileFields,
+  normalizeStoredProfile,
+  outranks,
+  parseProfilesFile,
+  patchPromptOptions,
+  planTools,
+  profileAddendum,
+  resolveProfile,
+  sameNames,
+  serializeProfilesFile,
+  sortProfiles,
+  summarizeProfile,
+  validateProfileParams,
+  type ModelProfile,
+  type ProfileFields,
+  type ProfileRequest,
+} from "../src/profiles.js";
+import {
+  MAX_PROFILE_APPEND_CHARS,
+  MAX_PROFILE_KEY_CHARS,
+  MAX_PROFILE_LIST_ITEMS,
+  MAX_PROFILE_PATTERN_CHARS,
+  MODEL_PROFILE_TOOL,
+  PROFILE_ACTIONS,
+  THINKING_LEVEL_VALUES,
+  modelProfileTool,
+} from "../src/schemas.js";
+
+/** A stored profile with fixed bookkeeping values. */
+const stored = (key: string, fields: ProfileFields = {}): ModelProfile => ({
+  key,
+  source: PROFILE_SOURCE_TOOL,
+  createdAt: 1,
+  updatedAt: 2,
+  ...fields,
+});
+
+const KEY_ERROR = `key is required: 1-${MAX_PROFILE_KEY_CHARS} characters, no whitespace`;
+
+/** The message of a rejected result. Fails the test when it was accepted. */
+function errorOf<T extends object>(r: T): string {
+  if ("error" in r && typeof r.error === "string") return r.error;
+  throw new Error(`expected a rejection, got ${JSON.stringify(r)}`);
+}
+
+function requestOf(r: ReturnType<typeof validateProfileParams>): ProfileRequest {
+  if ("request" in r) return r.request;
+  throw new Error(`expected a request, got ${r.error}`);
+}
+
+function fieldsOf(r: ReturnType<typeof normalizeProfileFields>): ProfileFields {
+  if ("fields" in r) return r.fields;
+  throw new Error(`expected fields, got ${r.error}`);
+}
+
+/** One run's prompt options as Pi hands them to before_agent_start. `cwd` is
+ *  not a profile field: it is here to prove the patch leaves it alone. */
+function promptOptions() {
+  return {
+    appendSystemPrompt: "OWNER TEXT",
+    contextFiles: [
+      { path: "/p/AGENTS.md", content: "a" },
+      { path: "/p/notes/TODO.md", content: "t" },
+    ],
+    skills: [
+      { name: "svelte5", description: "s" },
+      { name: "android", description: "a" },
+    ],
+    selectedTools: ["read", "bash"],
+    cwd: "/p",
+  };
+}
+
+/** The slice of a `model_profile` put that names the full profile. */
+const FULL: ProfileFields = {
+  appendSystem: "Be terse.",
+  contextFiles: ["TODO.md"],
+  skills: { show: ["svelte5"], hide: ["android"] },
+  tools: { allow: ["read", "mcp__fs__*"], deny: ["write"] },
+  mcp: { enable: ["fs"], disable: ["legacy"] },
+  thinkingLevel: "high",
+};
+
+describe("key rule: pattern matching (Pi's --tools rule, mirrored)", () => {
+  it("is anchored: a pattern must match the whole name", () => {
+    expect(globToRegExp("strata/*").test("strata/a")).toBe(true);
+    expect(globToRegExp("strata/*").test("strata/a/b")).toBe(true); // * spans "/"
+    expect(globToRegExp("strata/*").test("xstrata/a")).toBe(false);
+    expect(globToRegExp("strata/*").test("strata")).toBe(false);
+  });
+
+  it("treats every character but * as literal, regex metacharacters included", () => {
+    expect(globToRegExp("z-ai/glm-5.4").test("z-ai/glm-5.4")).toBe(true);
+    expect(globToRegExp("z-ai/glm-5.4").test("z-ai/glm-5x4")).toBe(false);
+    expect(globToRegExp("a.b+c").test("a.b+c")).toBe(true);
+    expect(globToRegExp("a.b+c").test("axbxc")).toBe(false);
+    expect(globToRegExp("v[1]").test("v1")).toBe(false);
+  });
+
+  it("matchesGlob: without * it is an exact comparison", () => {
+    expect(matchesGlob("zai/glm-5.4", "zai/glm-5.4")).toBe(true);
+    expect(matchesGlob("glm", "zai/glm-5.4")).toBe(false);
+    expect(matchesGlob("zai/*", "zai/glm-5.4")).toBe(true);
+    expect(matchesGlob("zai/*", "google/gemini")).toBe(false);
+    expect(matchesGlob("*", "anything")).toBe(true);
+    expect(matchesGlob("*", "")).toBe(true);
+  });
+
+  it("matchesAny: an absent or empty list matches nothing", () => {
+    expect(matchesAny(undefined, "read")).toBe(false);
+    expect(matchesAny([], "read")).toBe(false);
+    expect(matchesAny(["edit", "mcp__*"], "read")).toBe(false);
+    expect(matchesAny(["edit", "mcp__*"], "mcp__fs__read")).toBe(true);
+  });
+});
+
+describe("key rule: what counts as a key", () => {
+  it("accepts an exact provider/model id, a glob, and 200 characters", () => {
+    expect(isProfileKey("zai/glm-5.4")).toBe(true);
+    expect(isProfileKey("strata/*")).toBe(true);
+    expect(isProfileKey("a".repeat(MAX_PROFILE_KEY_CHARS))).toBe(true);
+  });
+
+  it.each([
+    ["a non-string", 42],
+    ["undefined", undefined],
+    ["nothing", ""],
+    ["whitespace only", "   "],
+    ["inner whitespace", "zai /glm"],
+    ["a double quote (it would break the prompt origin tag)", 'zai/"glm'],
+    ["< (markup the prompt tag must not hold)", "zai/<glm"],
+    ["201 characters", "a".repeat(MAX_PROFILE_KEY_CHARS + 1)],
+  ])("rejects %s", (_label, value) => {
+    expect(isProfileKey(value)).toBe(false);
+  });
+
+  it("rejects > and & as well", () => {
+    expect(isProfileKey("a>b")).toBe(false);
+    expect(isProfileKey("a&b")).toBe(false);
+  });
+});
+
+describe("key rule: precedence (exact > specific glob > broad glob)", () => {
+  it("an exact key beats a glob", () => {
+    expect(outranks("zai/glm-5.4", "zai/*")).toBe(true);
+    expect(outranks("zai/*", "zai/glm-5.4")).toBe(false);
+  });
+
+  it("of two globs, the one with more literal characters wins", () => {
+    expect(outranks("z-ai/glm-*", "z-ai/*")).toBe(true);
+    expect(outranks("z-ai/*", "z-ai/glm-*")).toBe(false);
+  });
+
+  it("then the longer pattern, then the lexical order: a total order", () => {
+    // 8 literal characters each; the second star makes the pattern longer.
+    expect(outranks("z-ai/g*lm*", "z-ai/glm*")).toBe(true);
+    // 9 literal characters and the same length: "*" sorts before "g".
+    expect(outranks("z-ai/*-5.4", "z-ai/glm-*")).toBe(true);
+    expect(outranks("z-ai/glm-*", "z-ai/*-5.4")).toBe(false);
+    expect(outranks("z-ai/glm-*", "z-ai/glm-*")).toBe(false);
+  });
+
+  it("resolveProfile: nothing without a model or without a match", () => {
+    const profiles = [stored("zai/*", { appendSystem: "x" })];
+    expect(resolveProfile(profiles, undefined)).toBeUndefined();
+    expect(resolveProfile([], "zai/glm-5.4")).toBeUndefined();
+    expect(resolveProfile(profiles, "google/gemini")).toBeUndefined();
+  });
+
+  it("resolveProfile: the exact key wins, whatever the file order", () => {
+    const glob = stored("zai/*", { appendSystem: "family" });
+    const exact = stored("zai/glm-5.4", { appendSystem: "one model" });
+    expect(resolveProfile([glob, exact], "zai/glm-5.4")?.appendSystem).toBe("one model");
+    expect(resolveProfile([exact, glob], "zai/glm-5.4")?.appendSystem).toBe("one model");
+    // the glob still covers the rest of the family
+    expect(resolveProfile([exact, glob], "zai/glm-4.6")?.appendSystem).toBe("family");
+  });
+
+  it("resolveProfile: the more specific glob wins; a tie never depends on file order", () => {
+    const broad = stored("z-ai/*", { thinkingLevel: "low" });
+    const narrow = stored("z-ai/glm-*", { thinkingLevel: "high" });
+    expect(resolveProfile([broad, narrow], "z-ai/glm-5.4")?.thinkingLevel).toBe("high");
+    // a lexical tie (same literals, same length): the smaller pattern wins
+    const tie = [
+      stored("z-ai/glm-*", { thinkingLevel: "high" }),
+      stored("z-ai/*-5.4", { thinkingLevel: "max" }),
+    ];
+    expect(resolveProfile(tie, "z-ai/glm-5.4")?.key).toBe("z-ai/*-5.4");
+    expect(resolveProfile([...tie].reverse(), "z-ai/glm-5.4")?.key).toBe("z-ai/*-5.4");
+  });
+
+  it("an empty profile counts: {} is how one model opts out of a family profile", () => {
+    const profiles = [stored("zai/*", { tools: { deny: ["write"] } }), stored("zai/glm-5.4")];
+    const exact = resolveProfile(profiles, "zai/glm-5.4");
+    expect(exact?.key).toBe("zai/glm-5.4");
+    expect(exact?.tools).toBeUndefined();
+    expect(planTools(["read", "write"], exact)).toEqual(["read", "write"]);
+  });
+
+  it("sortProfiles lists exact keys first, then globs from the most specific one", () => {
+    const input = [
+      stored("z-ai/*"),
+      stored("z-ai/glm-*"),
+      stored("google/gemini"),
+      stored("zai/*"),
+    ];
+    expect(sortProfiles(input).map((p) => p.key)).toEqual([
+      "google/gemini",
+      "z-ai/glm-*",
+      "z-ai/*",
+      "zai/*",
+    ]);
+    // the caller's array is not reordered
+    expect(input[0]?.key).toBe("z-ai/*");
+  });
+});
+
+describe("boundary validation: validateProfileParams", () => {
+  it("rejects everything that is not an object", () => {
+    for (const raw of [undefined, null, "list", 42, []]) {
+      expect(errorOf(validateProfileParams(raw))).toBe("params must be an object");
+    }
+  });
+
+  it("names an unknown top-level field", () => {
+    expect(errorOf(validateProfileParams({ action: "list", model: "zai/*" }))).toBe(
+      'unknown field "model"',
+    );
+  });
+
+  it.each([
+    ["a missing action", {}],
+    ["an unknown action", { action: "upsert" }],
+    ["a non-string action", { action: 42 }],
+  ])("rejects %s", (_label, raw) => {
+    expect(errorOf(validateProfileParams(raw))).toBe(
+      `action must be one of ${PROFILE_ACTIONS.join("|")}`,
+    );
+  });
+
+  it("list takes neither key nor profile", () => {
+    expect(errorOf(validateProfileParams({ action: "list", key: "zai/*" }))).toBe(
+      "list takes neither key nor profile",
+    );
+    expect(errorOf(validateProfileParams({ action: "list", profile: {} }))).toBe(
+      "list takes neither key nor profile",
+    );
+    expect(requestOf(validateProfileParams({ action: "list" }))).toEqual({ action: "list" });
+  });
+
+  it.each(["get", "put", "delete"])("%s rejects a missing or invalid key", (action) => {
+    const badKeys = [undefined, "", "  ", "zai /*", 'zai/"glm', "zai/<glm>", "a".repeat(201), 7];
+    for (const key of badKeys) {
+      expect(errorOf(validateProfileParams({ action, key }))).toBe(KEY_ERROR);
+    }
+  });
+
+  it("accepts a get and a delete, with the key trimmed", () => {
+    expect(requestOf(validateProfileParams({ action: "get", key: " zai/* " }))).toEqual({
+      action: "get",
+      key: "zai/*",
+    });
+    expect(requestOf(validateProfileParams({ action: "delete", key: "zai/*" }))).toEqual({
+      action: "delete",
+      key: "zai/*",
+    });
+  });
+
+  it("get and delete take no profile", () => {
+    expect(errorOf(validateProfileParams({ action: "get", key: "k", profile: {} }))).toBe(
+      "get takes no profile",
+    );
+    expect(errorOf(validateProfileParams({ action: "delete", key: "k", profile: {} }))).toBe(
+      "delete takes no profile",
+    );
+  });
+
+  it("put needs an explicit profile: {} stores the empty profile", () => {
+    // An omitted `profile` is refused like any other non-object, so a dropped
+    // argument can never read as "opt this model out of the family profile".
+    expect(errorOf(validateProfileParams({ action: "put", key: "zai/glm-5.4" }))).toBe(
+      "profile must be an object",
+    );
+    expect(
+      requestOf(validateProfileParams({ action: "put", key: "zai/glm-5.4", profile: {} })),
+    ).toEqual({ action: "put", key: "zai/glm-5.4", fields: {} });
+  });
+
+  it("put tells a typo from a stored no-op: the field is named", () => {
+    // the motivating typo: `tools.denied` would otherwise be stored as nothing
+    expect(
+      errorOf(
+        validateProfileParams({
+          action: "put",
+          key: "k",
+          profile: { tools: { denied: ["write"] } },
+        }),
+      ),
+    ).toBe('profile.tools: unknown field "denied"');
+    expect(
+      errorOf(validateProfileParams({ action: "put", key: "k", profile: { toolsAllow: ["r"] } })),
+    ).toBe('profile: unknown field "toolsAllow"');
+    // `key` is the call's key, not a profile field (nor is a stored `source`)
+    expect(
+      errorOf(validateProfileParams({ action: "put", key: "k", profile: { key: "other" } })),
+    ).toBe('profile: unknown field "key"');
+    expect(
+      errorOf(validateProfileParams({ action: "put", key: "k", profile: { source: "owner" } })),
+    ).toBe('profile: unknown field "source"');
+  });
+
+  it("put passes a nested violation through unchanged", () => {
+    expect(
+      errorOf(
+        validateProfileParams({ action: "put", key: "k", profile: { skills: { hide: "a" } } }),
+      ),
+    ).toBe("profile.skills.hide must be an array of strings");
+  });
+
+  it("put returns the normalized fields, not the raw input", () => {
+    const raw = {
+      action: "put",
+      key: "k",
+      profile: { appendSystem: "  be terse  ", tools: { allow: [" read ", "read"] } },
+    };
+    expect(requestOf(validateProfileParams(raw))).toEqual({
+      action: "put",
+      key: "k",
+      fields: { appendSystem: "be terse", tools: { allow: ["read"] } },
+    });
+  });
+});
+
+describe("boundary validation: normalizeProfileFields", () => {
+  it("rejects everything that is not a plain object", () => {
+    for (const raw of [undefined, null, 42, "x", [], true]) {
+      expect(errorOf(normalizeProfileFields(raw))).toBe("profile must be an object");
+    }
+    expect(fieldsOf(normalizeProfileFields({}))).toEqual({});
+  });
+
+  it("appendSystem: a string of at most 2000 characters, trimmed; blank is unset", () => {
+    expect(errorOf(normalizeProfileFields({ appendSystem: 42 }))).toBe(
+      "profile: appendSystem must be a string",
+    );
+    const tooLong = "a".repeat(MAX_PROFILE_APPEND_CHARS + 1);
+    expect(errorOf(normalizeProfileFields({ appendSystem: tooLong }))).toBe(
+      `profile: appendSystem exceeds maxLength ${MAX_PROFILE_APPEND_CHARS}`,
+    );
+    const atCap = fieldsOf(
+      normalizeProfileFields({ appendSystem: "a".repeat(MAX_PROFILE_APPEND_CHARS) }),
+    );
+    expect(atCap.appendSystem).toHaveLength(MAX_PROFILE_APPEND_CHARS);
+    expect(fieldsOf(normalizeProfileFields({ appendSystem: "  be terse  " }))).toEqual({
+      appendSystem: "be terse",
+    });
+    expect(fieldsOf(normalizeProfileFields({ appendSystem: "   \n " }))).toEqual({});
+  });
+
+  it("every name list follows the one rule, with the list named", () => {
+    const where = "profile.tools.deny";
+    const many = Array.from({ length: MAX_PROFILE_LIST_ITEMS + 1 }, (_, i) => `t${i}`);
+    const cases: Array<[unknown, string]> = [
+      ["read", `${where} must be an array of strings`],
+      [null, `${where} must be an array of strings`],
+      [many, `${where} exceeds maxItems ${MAX_PROFILE_LIST_ITEMS}`],
+      [["read", 42], `${where} must hold strings only`],
+      [["read", "  "], `${where} must not hold an empty entry`],
+      [["read", "a".repeat(MAX_PROFILE_PATTERN_CHARS + 1)], `${where} entry exceeds maxLength 200`],
+    ];
+    for (const [list, message] of cases) {
+      expect(errorOf(normalizeProfileFields({ tools: { deny: list } }))).toBe(message);
+    }
+    // trimmed, deduplicated, and dropped when nothing is left
+    expect(
+      fieldsOf(normalizeProfileFields({ tools: { deny: [" read ", "read", "bash"] } })),
+    ).toEqual({ tools: { deny: ["read", "bash"] } });
+    expect(fieldsOf(normalizeProfileFields({ tools: { deny: [] } }))).toEqual({});
+    // 20 entries of 200 characters is the accepted maximum
+    const full = Array.from({ length: MAX_PROFILE_LIST_ITEMS }, (_, i) =>
+      `${i}`.padEnd(MAX_PROFILE_PATTERN_CHARS, "x"),
+    );
+    expect(fieldsOf(normalizeProfileFields({ tools: { deny: full } })).tools?.deny).toHaveLength(
+      MAX_PROFILE_LIST_ITEMS,
+    );
+  });
+
+  it.each([
+    ["contextFiles", undefined],
+    ["skills", "show"],
+    ["skills", "hide"],
+    ["tools", "allow"],
+    ["tools", "deny"],
+    ["mcp", "enable"],
+    ["mcp", "disable"],
+  ])("%s%s reports its own path", (group, list) => {
+    const raw = list === undefined ? { [group]: 7 } : { [group]: { [list]: 7 } };
+    const path = list === undefined ? group : `${group}.${list}`;
+    expect(errorOf(normalizeProfileFields(raw))).toBe(
+      `profile.${path} must be an array of strings`,
+    );
+  });
+
+  it("a group must be an object holding only its own lists", () => {
+    for (const raw of ["x", null, []]) {
+      expect(errorOf(normalizeProfileFields({ skills: raw }))).toBe(
+        "profile.skills must be an object",
+      );
+    }
+    expect(errorOf(normalizeProfileFields({ skills: { hidden: ["x"] } }))).toBe(
+      'profile.skills: unknown field "hidden"',
+    );
+    expect(errorOf(normalizeProfileFields({ mcp: { disable: ["x"], servers: [] } }))).toBe(
+      'profile.mcp: unknown field "servers"',
+    );
+    // an empty group, or one whose lists are all empty, is not stored
+    expect(fieldsOf(normalizeProfileFields({ skills: {} }))).toEqual({});
+    expect(fieldsOf(normalizeProfileFields({ tools: { allow: [] } }))).toEqual({});
+  });
+
+  it("thinkingLevel must be one of Pi's seven levels", () => {
+    const message = `profile: thinkingLevel must be one of ${THINKING_LEVEL_VALUES.join("|")}`;
+    expect(errorOf(normalizeProfileFields({ thinkingLevel: "ultra" }))).toBe(message);
+    expect(errorOf(normalizeProfileFields({ thinkingLevel: 3 }))).toBe(message);
+    for (const level of THINKING_LEVEL_VALUES) {
+      expect(fieldsOf(normalizeProfileFields({ thinkingLevel: level }))).toEqual({
+        thinkingLevel: level,
+      });
+    }
+  });
+});
+
+describe("sidecar file: format, round trip, unparsable, partial", () => {
+  /** A profile as the loader rebuilds it from a file that holds no times. */
+  const loaded = (key: string, fields: ProfileFields = {}): ModelProfile => ({
+    key,
+    source: PROFILE_SOURCE_TOOL,
+    createdAt: 0,
+    updatedAt: 0,
+    ...fields,
+  });
+
+  it("is { version: 1, profiles: [...] }, indented, newline-terminated, fixed field order", () => {
+    expect(PROFILES_FILE_VERSION).toBe(1);
+    expect(serializeProfilesFile([stored("a/b", { appendSystem: "x" })])).toBe(
+      [
+        "{",
+        '  "version": 1,',
+        '  "profiles": [',
+        "    {",
+        '      "key": "a/b",',
+        '      "source": "tool",',
+        '      "createdAt": 1,',
+        '      "updatedAt": 2,',
+        '      "appendSystem": "x"',
+        "    }",
+        "  ]",
+        "}",
+        "",
+      ].join("\n"),
+    );
+    // the model-written fields follow the declared order
+    const parsed = parseProfilesFile(serializeProfilesFile([stored("z-ai/glm-5.4", FULL)]));
+    expect(Object.keys(parsed.profiles[0] ?? {})).toEqual([
+      "key",
+      "source",
+      "createdAt",
+      "updatedAt",
+      "appendSystem",
+      "contextFiles",
+      "skills",
+      "tools",
+      "mcp",
+      "thinkingLevel",
+    ]);
+  });
+
+  it("round-trips a store", () => {
+    const parsed = parseProfilesFile(
+      serializeProfilesFile([stored("z-ai/glm-5.4", FULL), stored("strata/*")]),
+    );
+    expect(parsed).toEqual({
+      profiles: [stored("z-ai/glm-5.4", FULL), stored("strata/*")],
+      dropped: 0,
+    });
+  });
+
+  it("rewrites an unchanged store byte-identical, whatever the order it came in", () => {
+    // Listing order is a function of the keys alone: exact first, then globs.
+    const a = serializeProfilesFile([stored("strata/*"), stored("z-ai/glm-5.4", FULL)]);
+    const b = serializeProfilesFile([stored("z-ai/glm-5.4", FULL), stored("strata/*")]);
+    expect(a).toBe(b);
+    expect(serializeProfilesFile(parseProfilesFile(a).profiles)).toBe(a);
+  });
+
+  it.each([
+    ["an empty file", ""],
+    ["a truncated file", '{"version": 1, "profiles": ['],
+    ["not JSON at all", "profiles: []"],
+  ])("%s is no profiles plus one error", (_label, text) => {
+    expect(parseProfilesFile(text)).toEqual({ profiles: [], error: "not valid JSON", dropped: 0 });
+  });
+
+  it.each([
+    ["null", "null"],
+    ["an array", "[]"],
+    ["an object without profiles", '{"version": 1}'],
+    ["a profiles field that is not an array", '{"version": 1, "profiles": {}}'],
+  ])("a wrong shape (%s) is no profiles plus one error", (_label, text) => {
+    expect(parseProfilesFile(text)).toEqual({
+      profiles: [],
+      error: 'not an object with a "profiles" array',
+      dropped: 0,
+    });
+  });
+
+  it("drops invalid entries, counts them, and keeps the valid ones", () => {
+    const raw = JSON.stringify({
+      version: 1,
+      profiles: [
+        "nope", // not an object
+        { appendSystem: "no key" }, // no key
+        { key: "a b", appendSystem: "x" }, // not a valid key
+        { key: "zai/*", appendSystem: "x", tools: { denied: ["write"] } }, // unknown field
+        { key: "zai/*", thinkingLevel: "ultra" }, // bad enum
+        { key: "strata/*", appendSystem: "ok" },
+      ],
+    });
+    const parsed = parseProfilesFile(raw);
+    expect(parsed.profiles).toEqual([loaded("strata/*", { appendSystem: "ok" })]);
+    expect(parsed.dropped).toBe(5);
+    expect(parsed.error).toBeUndefined();
+  });
+
+  it("a key that appears twice keeps its LAST entry, like a put would", () => {
+    const raw = JSON.stringify({
+      version: 1,
+      profiles: [
+        { key: "zai/*", appendSystem: "first" },
+        { key: "zai/*", appendSystem: "second" },
+      ],
+    });
+    const parsed = parseProfilesFile(raw);
+    expect(parsed.profiles.map((p) => p.appendSystem)).toEqual(["second"]);
+    expect(parsed.dropped).toBe(0);
+  });
+
+  it("normalizeStoredProfile is lenient on bookkeeping, strict on behavior", () => {
+    expect(normalizeStoredProfile(undefined)).toBeUndefined();
+    expect(normalizeStoredProfile("x")).toBeUndefined();
+    expect(normalizeStoredProfile([])).toBeUndefined();
+    expect(normalizeStoredProfile({ key: "a/b", nope: 1 })).toBeUndefined();
+    expect(normalizeStoredProfile({ appendSystem: "no key" })).toBeUndefined();
+    // a missing or blank source reads as "tool"; a bad time reads as 0
+    expect(normalizeStoredProfile({ key: " a/b " })).toEqual(loaded("a/b"));
+    expect(
+      normalizeStoredProfile({ key: "a/b", source: "  ", createdAt: "y", updatedAt: Number.NaN }),
+    ).toEqual(loaded("a/b"));
+    expect(
+      normalizeStoredProfile({ key: "a/b", source: "owner", createdAt: 5, updatedAt: 6 }),
+    ).toEqual({ key: "a/b", source: "owner", createdAt: 5, updatedAt: 6 });
+  });
+});
+
+describe("planTools: what stays active under a profile", () => {
+  const candidates = [
+    "read",
+    "write",
+    "edit",
+    MODEL_PROFILE_TOOL,
+    "mcp__fs__read",
+    "mcp__fs__write",
+    "mcp__git__status",
+  ];
+  const plan = (fields: ProfileFields) => planTools(candidates, stored("zai/*", fields));
+
+  it("without a profile every candidate stays, as a copy", () => {
+    const planned = planTools(candidates, undefined);
+    expect(planned).toEqual(candidates);
+    expect(planned).not.toBe(candidates);
+    expect(plan({})).toEqual(candidates);
+  });
+
+  it("allow keeps only its matches, in the candidates' order", () => {
+    expect(plan({ tools: { allow: ["mcp__fs__*", "read"] } })).toEqual([
+      "read",
+      MODEL_PROFILE_TOOL,
+      "mcp__fs__read",
+      "mcp__fs__write",
+    ]);
+  });
+
+  it("model_profile survives every list: it is the only write surface", () => {
+    // an allow list that forgot it ...
+    expect(plan({ tools: { allow: ["read"] } })).toEqual(["read", MODEL_PROFILE_TOOL]);
+    // ... a deny list that names it (or everything) ...
+    expect(plan({ tools: { deny: [MODEL_PROFILE_TOOL, "mcp__*"] } })).toEqual([
+      "read",
+      "write",
+      "edit",
+      MODEL_PROFILE_TOOL,
+    ]);
+    expect(plan({ tools: { deny: ["*"] } })).toEqual([MODEL_PROFILE_TOOL]);
+    // ... and an mcp.disable entry of the same name
+    expect(plan({ tools: { allow: ["read"] }, mcp: { disable: [MODEL_PROFILE_TOOL] } })).toEqual([
+      "read",
+      MODEL_PROFILE_TOOL,
+    ]);
+  });
+
+  it("deny drops its matches and keeps the order of the rest", () => {
+    expect(plan({ tools: { deny: ["write", "mcp__git__*"] } })).toEqual([
+      "read",
+      "edit",
+      MODEL_PROFILE_TOOL,
+      "mcp__fs__read",
+      "mcp__fs__write",
+    ]);
+  });
+
+  it("mcp.disable hides every tool of that server, and only of that server", () => {
+    expect(plan({ mcp: { disable: ["fs"] } })).toEqual([
+      "read",
+      "write",
+      "edit",
+      MODEL_PROFILE_TOOL,
+      "mcp__git__status",
+    ]);
+    // a server name that is a PREFIX of another names only itself
+    expect(plan({ mcp: { disable: ["gi"] } })).toEqual(candidates);
+  });
+
+  it("mcp.disable matches the way Pi names tools: other characters become _", () => {
+    const withPi = ["read", "mcp__my_server_v2__tool", "mcp__my_server__tool"];
+    expect(planTools(withPi, stored("zai/*", { mcp: { disable: ["my-server.v2"] } }))).toEqual([
+      "read",
+      "mcp__my_server__tool",
+    ]);
+  });
+
+  it("mcp.enable adds nothing: a profile cannot add a server", () => {
+    expect(plan({ mcp: { enable: ["fs", "not-registered"] } })).toEqual(candidates);
+  });
+
+  it("allow, deny and mcp.disable compose", () => {
+    expect(
+      plan({
+        tools: { allow: ["read", "mcp__*"], deny: ["mcp__git__*"] },
+        mcp: { disable: ["fs"] },
+      }),
+    ).toEqual(["read", MODEL_PROFILE_TOOL]);
+  });
+
+  it("mcpToolPrefix and sameNames", () => {
+    expect(mcpToolPrefix("fs")).toBe("mcp__fs__");
+    expect(mcpToolPrefix("my-server.v2")).toBe("mcp__my_server_v2__");
+    expect(mcpToolPrefix("a b/c")).toBe("mcp__a_b_c__");
+    expect(sameNames(["a", "b"], ["b", "a", "a"])).toBe(true);
+    expect(sameNames([], [])).toBe(true);
+    expect(sameNames(["a"], ["a", "b"])).toBe(false);
+    expect(sameNames(["a", "b"], ["a"])).toBe(false);
+  });
+});
+
+describe("prompt patch: only appendSystemPrompt, contextFiles and skills", () => {
+  const terse = stored("zai/*", { appendSystem: "Be terse." });
+  const block = profileAddendum(terse);
+
+  it("profileAddendum wraps the model text in an origin tag", () => {
+    expect(block).toBe('<model-profile source="tool" key="zai/*">\nBe terse.\n</model-profile>');
+  });
+
+  it("without a profile nothing is touched", () => {
+    const options = promptOptions();
+    const before = structuredClone(options);
+    expect(patchPromptOptions(options, undefined)).toBe(false);
+    expect(options).toEqual(before);
+  });
+
+  it("a profile with only tool and thinking fields leaves the prompt alone", () => {
+    const options = promptOptions();
+    const before = structuredClone(options);
+    const profile = stored("zai/*", { tools: { deny: ["write"] }, thinkingLevel: "high" });
+    expect(patchPromptOptions(options, profile)).toBe(false);
+    expect(options).toEqual(before);
+  });
+
+  it("appendSystem goes after the owner text, or stands alone without it", () => {
+    const options = promptOptions();
+    expect(patchPromptOptions(options, terse)).toBe(true);
+    expect(options.appendSystemPrompt).toBe(`OWNER TEXT\n\n${block}`);
+    const bare = { ...promptOptions(), appendSystemPrompt: "" };
+    expect(patchPromptOptions(bare, terse)).toBe(true);
+    expect(bare.appendSystemPrompt).toBe(block);
+  });
+
+  it("contextFiles are matched on their base name, with either separator", () => {
+    const options = promptOptions();
+    options.contextFiles.push({ path: "C:\\proj\\NOTES.md", content: "n" });
+    const profile = stored("zai/*", { contextFiles: ["TODO.md", "NOTES*"] });
+    expect(patchPromptOptions(options, profile)).toBe(true);
+    expect(options.contextFiles.map((f) => f.path)).toEqual(["/p/AGENTS.md"]);
+    // a path without a separator is its own base name
+    const single = { ...promptOptions(), contextFiles: [{ path: "AGENTS.md", content: "a" }] };
+    expect(patchPromptOptions(single, stored("zai/*", { contextFiles: ["AGENTS.md"] }))).toBe(true);
+    expect(single.contextFiles).toEqual([]);
+  });
+
+  it("skills: show keeps only matches, hide drops matches", () => {
+    const show = promptOptions();
+    expect(patchPromptOptions(show, stored("zai/*", { skills: { show: ["svelte*"] } }))).toBe(true);
+    expect(show.skills.map((s) => s.name)).toEqual(["svelte5"]);
+    const hide = promptOptions();
+    expect(patchPromptOptions(hide, stored("zai/*", { skills: { hide: ["android"] } }))).toBe(true);
+    expect(hide.skills.map((s) => s.name)).toEqual(["svelte5"]);
+  });
+
+  it("a pattern that matches nothing changes nothing", () => {
+    const options = promptOptions();
+    const profile = stored("zai/*", { skills: { hide: ["pdf*"] }, contextFiles: ["README.md"] });
+    expect(patchPromptOptions(options, profile)).toBe(false);
+    expect(options.contextFiles).toHaveLength(2);
+    expect(options.skills).toHaveLength(2);
+  });
+
+  it("leaves empty lists alone: there is nothing to filter", () => {
+    const options = { ...promptOptions(), contextFiles: [], skills: [] };
+    const profile = stored("zai/*", { contextFiles: ["*.md"], skills: { show: ["x"] } });
+    expect(patchPromptOptions(options, profile)).toBe(false);
+  });
+
+  it("touches no other key of the options", () => {
+    const options = promptOptions();
+    const before = structuredClone(options);
+    const profile = stored("zai/*", {
+      appendSystem: "Be terse.",
+      contextFiles: ["TODO.md"],
+      skills: { hide: ["android"] },
+    });
+    expect(patchPromptOptions(options, profile)).toBe(true);
+    expect(options.selectedTools).toEqual(before.selectedTools);
+    expect(options.cwd).toBe(before.cwd);
+    // a kept entry is the same object, not a copy
+    expect(options.skills[0]).toEqual(before.skills[0]);
+    expect(options.contextFiles[0]).toEqual(before.contextFiles[0]);
+  });
+});
+
+describe("listing", () => {
+  it("summarizeProfile names every set field, or says there is none", () => {
+    expect(summarizeProfile(stored("zai/*"))).toBe("no changes");
+    expect(summarizeProfile(stored("zai/*", FULL))).toBe(
+      `appendSystem ${"Be terse.".length} chars; hide context files TODO.md; skills.show svelte5; skills.hide android; ` +
+        "tools.allow read, mcp__fs__*; tools.deny write; mcp.enable fs; mcp.disable legacy; " +
+        "thinkingLevel high",
+    );
+  });
+
+  it("ineffectiveEntries names what cannot work, with the reason", () => {
+    const registered = ["read", "write", MODEL_PROFILE_TOOL, "mcp__fs__read"];
+    const profile = stored("zai/*", {
+      tools: { allow: ["read", "codex*"], deny: ["read", "ghost"] },
+      mcp: { enable: ["fs", "linear"], disable: ["fs", "jira"] },
+    });
+    expect(ineffectiveEntries(profile, registered)).toEqual([
+      'mcp.enable "fs": a profile cannot add an MCP server',
+      'mcp.enable "linear": a profile cannot add an MCP server',
+      'tools.allow "codex*": matches no registered tool',
+      'tools.deny "ghost": matches no registered tool',
+      'mcp.disable "jira": no tool of that server is registered',
+    ]);
+    expect(ineffectiveEntries(stored("zai/*"), registered)).toEqual([]);
+  });
+});
+
+// The same guard as test/schemas.test.ts (issue #36): src/schemas.ts
+// hand-writes the tool schema as a plain JSON object so the thin entry does
+// not load typebox at startup. The SAME shape built with real TypeBox must be
+// identical, or the hand-written one has drifted from what pi expects.
+function stable(s: object): unknown {
+  // Key order does not matter for schema semantics; compare sorted.
+  return JSON.parse(
+    JSON.stringify(s, (_k, v) =>
+      v && typeof v === "object" && !Array.isArray(v)
+        ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1)))
+        : v,
+    ),
+  );
+}
+
+describe("model_profile schema equals the TypeBox build", () => {
+  const stub = async () => ({ content: [], details: undefined });
+  const enumOf = (values: readonly string[], options?: { description?: string }) =>
+    Type.Unsafe<string>({
+      type: "string",
+      enum: values,
+      ...(options?.description ? { description: options.description } : {}),
+    });
+  // Built with Type.* builders only: a plain object wrapped in Type.Optional
+  // makes TypeBox emit `~optional`, an artifact of the build and not a
+  // property of the schema under comparison.
+  const globList = (description?: string) =>
+    Type.Array(Type.String({ maxLength: MAX_PROFILE_PATTERN_CHARS }), {
+      maxItems: MAX_PROFILE_LIST_ITEMS,
+      ...(description ? { description } : {}),
+    });
+  // TypeBox marks every property required unless it is Type.Optional; the
+  // hand-written groups declare no `required`, so their lists are optional.
+  const group = (a: string, b: string, description: string) =>
+    Type.Object(
+      { [a]: Type.Optional(globList()), [b]: Type.Optional(globList()) },
+      { description },
+    );
+  /** All six fields. A profile field is optional wherever the schema lists it. */
+  const profileProperties = () => ({
+    appendSystem: Type.Optional(
+      Type.String({
+        maxLength: MAX_PROFILE_APPEND_CHARS,
+        description: "Text appended to the system prompt.",
+      }),
+    ),
+    contextFiles: Type.Optional(globList("Context files to leave out (globs on the file name).")),
+    skills: Type.Optional(
+      group("show", "hide", "Skill-name globs: show keeps only matches, hide drops matches."),
+    ),
+    tools: Type.Optional(
+      group("allow", "deny", "Tool-name globs: allow keeps only matches, deny drops matches."),
+    ),
+    mcp: Type.Optional(
+      group(
+        "enable",
+        "disable",
+        "MCP server names: disable hides a server's tools; enable adds none.",
+      ),
+    ),
+    thinkingLevel: Type.Optional(
+      enumOf(THINKING_LEVEL_VALUES, { description: "Thinking level while this model is active." }),
+    ),
+  });
+  const params = Type.Object({
+    action: enumOf(PROFILE_ACTIONS, { description: "put replaces the profile of a key." }),
+    key: Type.Optional(
+      Type.String({
+        maxLength: MAX_PROFILE_KEY_CHARS,
+        description: "Exact provider/model id or a glob like strata/*.",
+      }),
+    ),
+    profile: Type.Optional(
+      Type.Object(profileProperties(), {
+        description: "The profile. Omitted fields stay unset.",
+      }),
+    ),
+  });
+  const storedRow = Type.Object({
+    ...profileProperties(),
+    key: Type.String(),
+    source: Type.String(),
+    createdAt: Type.Number(),
+    updatedAt: Type.Number(),
+  });
+  const output = Type.Object({
+    result: Type.Object({
+      profiles: Type.Optional(Type.Array(storedRow)),
+      profile: Type.Optional(storedRow),
+      key: Type.Optional(Type.String()),
+      activeModel: Type.Optional(Type.String()),
+      effective: Type.Optional(Type.String()),
+      deleted: Type.Optional(Type.Boolean()),
+    }),
+    notes: Type.Array(Type.String()),
+  });
+
+  it("parameters are identical", () => {
+    expect(diffPaths(stable(modelProfileTool(stub).parameters), stable(params))).toEqual([]);
+  });
+
+  it("outputSchema is identical", () => {
+    expect(diffPaths(stable(modelProfileTool(stub).outputSchema ?? {}), stable(output))).toEqual(
+      [],
+    );
+  });
+
+  it("is the tool the planners and the entry refer to by name", () => {
+    const tool = modelProfileTool(stub);
+    expect(tool.name).toBe(MODEL_PROFILE_TOOL);
+    expect(stable(tool.parameters)).toMatchObject({ required: ["action"] });
+    expect(planTools(["read"], stored("zai/*", { tools: { allow: [] } }))).not.toContain(tool.name);
+  });
+});
+
+describe("token ceiling of model_profile", () => {
+  // Pi's estimator (pi-ai estimate.js): characters / 3.5, rounded up. Pi
+  // declares { name, description, parameters } of every active tool on EVERY
+  // request, so this text is a fixed per-request cost for every user. With
+  // the codemode extension on, Pi appends one line to the description of a
+  // tool that has an outputSchema — the basis of scripts/measure-tool-schema.mjs
+  // (plan section 10: 549 measured, ceiling 560). test/schemas.test.ts pins
+  // the other two tools without that line.
+  function declaredTokens(tool: {
+    name: string;
+    description?: string;
+    parameters: object;
+    outputSchema?: { properties?: Record<string, unknown> };
+  }): number {
+    const suffix = `\n\nCodemode: \`tools.${tool.name}(args)\` resolves to \`{ ${Object.keys(tool.outputSchema?.properties ?? {}).join(", ")} }\`.`;
+    const declared = {
+      name: tool.name,
+      description: `${(tool.description ?? "").trim()}${suffix}`,
+      parameters: tool.parameters,
+    };
+    return Math.ceil(JSON.stringify(declared).length / 3.5);
+  }
+
+  it("stays within 560 declared tokens", () => {
+    expect(
+      declaredTokens(modelProfileTool(async () => ({ content: [], details: undefined }))),
+    ).toBeLessThanOrEqual(560);
+  });
+});
+
+/** The JSON paths where two sorted schemas differ, with both values. */
+function diffPaths(a: unknown, b: unknown, path = "", out: string[] = []): string[] {
+  if (out.length > 7) return out;
+  if (a && b && typeof a === "object" && typeof b === "object") {
+    const keys = [...Object.keys(a), ...Object.keys(b)] as Array<keyof typeof a & keyof typeof b>;
+    for (const k of new Set(keys)) diffPaths(a[k], b[k], `${path}/${String(k)}`, out);
+  } else if (a !== b) {
+    out.push(`${path}: shipped=${JSON.stringify(a)} typebox=${JSON.stringify(b)}`);
+  }
+  return out;
+}

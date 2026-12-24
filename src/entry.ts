@@ -30,7 +30,7 @@ import type {
   TurnEndEventResult,
 } from "@earendil-works/pi-coding-agent";
 import { HARNESS_COMMAND_DESCRIPTION, REFINE_COMMAND_DESCRIPTION } from "./command-meta.js";
-import { harnessListTool, harnessMutateTool } from "./schemas.js";
+import { harnessListTool, harnessMutateTool, modelProfileTool } from "./schemas.js";
 
 /** One lazily-loaded turn_end subscriber. `run` dynamic-imports its feature
  *  module on first fire, so the entry stays thin. */
@@ -88,6 +88,15 @@ export default function continualHarness(pi: ExtensionAPI): void {
     await (await import("./lifecycle.js")).onSessionStart(pi, ctx);
   });
 
+  // Model profiles (docs/PLAN-model-profiles.md): apply for the new model,
+  // or restore what the earlier one removed. Pi does not fire this on resume;
+  // session_start reads ctx.model instead.
+  pi.on("model_select", (event, ctx) =>
+    import("./profile-runtime.js").then((m) =>
+      m.onModelSelect(pi, event.model, (message) => ctx.ui.notify(message, "warning")),
+    ),
+  );
+
   // Injection: the model-binding bridge + the render (see inject.ts).
   pi.on("before_agent_start", async (event, ctx) =>
     (await import("./inject.js")).handleBeforeAgentStart(pi, event, ctx),
@@ -106,6 +115,11 @@ export default function continualHarness(pi: ExtensionAPI): void {
   pi.registerTool(
     harnessMutateTool(async (_toolCallId, params) =>
       (await import("./tools.js")).executeHarnessMutate(pi, params),
+    ),
+  );
+  pi.registerTool(
+    modelProfileTool(async (_toolCallId, params) =>
+      (await import("./profile-runtime.js")).executeModelProfile(params, pi),
     ),
   );
 

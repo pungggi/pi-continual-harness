@@ -8,6 +8,27 @@ Releases are tag-driven (`vX.Y.Z`) and published by GitHub Actions via npm
 Trusted Publishing. This file begins at 0.7.0; earlier releases are recorded in
 the git tags (`git tag -l`) and the [GitHub release history](https://github.com/pungggi/pi-continual-harness/releases).
 
+## [Unreleased]
+
+### Added
+
+- **Model profiles** (README, "Model profiles"; plan in
+  `docs/PLAN-model-profiles.md`). The new `model_profile` tool lets the model
+  write a per-model profile: `appendSystem` text, `contextFiles` to leave
+  out, `skills` (`show`, `hide`), `tools` (`allow`, `deny`), `mcp`
+  (`disable`) and `thinkingLevel`. A profile is keyed by an exact
+  `provider/modelId` or a glob (`strata/*`). Why: one model gets a different
+  harness than another with no config edit and no restart. It applies at
+  session start, at a model switch and at the next run after a `put`.
+  - **Storage**: one machine-wide file,
+    `~/.pi/agent/harness-state.profiles.json`, written atomically. Profiles
+    are not `/tree`-rollback-able. `/harness profiles` lists them
+    (read-only).
+  - **Limits in Pi**: `mcp.disable` hides the tools of a baseline MCP server
+    and does not stop it (a hard switch is `"enabled": false` in `mcp.json`),
+    and a profile cannot hide a single tool's declaration. `model_profile`
+    stays active under every profile.
+
 ## [0.27.0] — 2026-12-20
 
 ### Added

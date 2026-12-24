@@ -41,6 +41,40 @@ export const MAX_REASON_CHARS = 1000;
  *  grep, a npm script invocation) — NOT a script — so the cap stays tight. */
 export const MAX_CHECK_CHARS = 500;
 
+// ---- model_profile (docs/PLAN-model-profiles.md) -----------------------------
+//
+// The third model-facing tool: per-model profiles. Its caps live here, next to
+// the schema that declares them, for the same reason as the caps above: the
+// boundary guard (profiles.ts validateProfileParams) enforces them for non-pi
+// hosts too. The constants sit in THIS module, not in profiles.ts, so the thin
+// entry's startup graph grows by data only.
+
+/** Name of the profile tool. A profile never removes it from the active tools
+ *  (profiles.ts planTools): it is the only write surface for profiles. */
+export const MODEL_PROFILE_TOOL = "model_profile";
+/** Max length of a profile key: an exact "provider/id" or a glob. */
+export const MAX_PROFILE_KEY_CHARS = 200;
+/** Max length of a profile's `appendSystem` text. It enters the system prompt
+ *  on every request while the profile is active, so it stays small. */
+export const MAX_PROFILE_APPEND_CHARS = 2000;
+/** Max length of one entry of a profile's glob or name lists. */
+export const MAX_PROFILE_PATTERN_CHARS = 200;
+/** Max entries in one of a profile's glob or name lists. */
+export const MAX_PROFILE_LIST_ITEMS = 20;
+/** Pi thinking levels, in the order extensions.md lists them for
+ *  pi.setThinkingLevel (identical in pi 1.6.0 and 1.11.0). */
+export const THINKING_LEVEL_VALUES = [
+  "off",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+] as const;
+/** The four `model_profile` actions, in the order the schema declares them. */
+export const PROFILE_ACTIONS = ["list", "get", "put", "delete"] as const;
+
 /** Local StringEnum shape — { type: "string", enum: [...] }, the same schema
  *  pi-ai's helper emits (for providers without anyOf/const support). */
 function stringEnum<T extends readonly string[]>(values: T, options?: { description?: string }) {
@@ -270,10 +304,115 @@ const MutateParams = {
   required: ["deltas"],
 };
 
+// model_profile: one tool, four actions, one small nested shape. Every text is
+// budgeted (the ceiling is pinned in test/model-profiles.test.ts): Pi declares
+// { name, description, parameters } on every request, so each word here is paid
+// on every turn. Strictness (unknown fields, missing keys, bad enum values) is
+// enforced at the boundary in profiles.ts, not with schema keywords this
+// package's schemas have not used before.
+const ProfileGlobList = {
+  type: "array",
+  items: { type: "string", maxLength: MAX_PROFILE_PATTERN_CHARS },
+  maxItems: MAX_PROFILE_LIST_ITEMS,
+};
+
+const ProfileShape = {
+  type: "object",
+  properties: {
+    appendSystem: {
+      type: "string",
+      maxLength: MAX_PROFILE_APPEND_CHARS,
+      description: "Text appended to the system prompt.",
+    },
+    contextFiles: {
+      ...ProfileGlobList,
+      description: "Context files to leave out (globs on the file name).",
+    },
+    skills: {
+      type: "object",
+      properties: { show: ProfileGlobList, hide: ProfileGlobList },
+      description: "Skill-name globs: show keeps only matches, hide drops matches.",
+    },
+    tools: {
+      type: "object",
+      properties: { allow: ProfileGlobList, deny: ProfileGlobList },
+      description: "Tool-name globs: allow keeps only matches, deny drops matches.",
+    },
+    mcp: {
+      type: "object",
+      properties: { enable: ProfileGlobList, disable: ProfileGlobList },
+      description: "MCP server names: disable hides a server's tools; enable adds none.",
+    },
+    thinkingLevel: stringEnum(THINKING_LEVEL_VALUES, {
+      description: "Thinking level while this model is active.",
+    }),
+  },
+};
+
+const ModelProfileParams = {
+  type: "object",
+  properties: {
+    action: stringEnum(PROFILE_ACTIONS, {
+      description: "put replaces the profile of a key.",
+    }),
+    key: {
+      type: "string",
+      maxLength: MAX_PROFILE_KEY_CHARS,
+      description: "Exact provider/model id or a glob like strata/*.",
+    },
+    profile: { ...ProfileShape, description: "The profile. Omitted fields stay unset." },
+  },
+  required: ["action"],
+};
+
+// Output as data for codemode scripts and ctx.executeTool() callers. Declared
+// per request? No: an outputSchema costs no prompt tokens beyond Pi's short
+// codemode line, which names the two top-level keys only.
+const StoredProfileSchema = {
+  type: "object",
+  properties: {
+    ...ProfileShape.properties,
+    key: { type: "string" },
+    source: { type: "string" },
+    createdAt: { type: "number" },
+    updatedAt: { type: "number" },
+  },
+  required: ["key", "source", "createdAt", "updatedAt"],
+};
+
+const ProfileOutputSchema = {
+  type: "object",
+  properties: {
+    result: {
+      type: "object",
+      properties: {
+        profiles: { type: "array", items: StoredProfileSchema },
+        profile: StoredProfileSchema,
+        key: { type: "string" },
+        activeModel: { type: "string" },
+        /** Pattern effective for the active model; "" when none is. */
+        effective: { type: "string" },
+        /** delete only: whether a profile was removed. */
+        deleted: { type: "boolean" },
+      },
+    },
+    notes: { type: "array", items: { type: "string" } },
+  },
+  required: ["result", "notes"],
+};
+
 /** Tool params as derived from the schemas (the hand-written Static<>). */
 export type HarnessListParams = { kind?: ComponentKindValue; model?: string };
 /** Tool params as derived from the schemas (the hand-written Static<>). */
 export type HarnessMutateParams = { deltas: unknown[] };
+/** Tool params as derived from the schema (the hand-written Static<>): every
+ *  field is optional in the shape, and validateProfileParams (profiles.ts)
+ *  decides which each action requires. */
+export type ModelProfileParams = {
+  action?: (typeof PROFILE_ACTIONS)[number];
+  key?: string;
+  profile?: Record<string, unknown>;
+};
 
 type ComponentKindValue = (typeof KIND_VALUES)[number];
 
@@ -314,6 +453,26 @@ export function harnessListTool(
     ],
     parameters: asSchema(ListParams),
     outputSchema: asSchema(ListOutputSchema),
+    execute: execute as ToolDefinition<TSchema, unknown>["execute"],
+  };
+}
+
+/** Full model_profile definition around an `execute` supplied by the caller
+ *  (typing contract as in harnessListTool above). */
+export function modelProfileTool(
+  execute: ToolExecute<ModelProfileParams>,
+): ToolDefinition<TSchema, unknown> {
+  return {
+    name: MODEL_PROFILE_TOOL,
+    label: "Manage model profiles",
+    description:
+      "Manage per-model profiles: system prompt text, context files, skills, tools and MCP tools a model gets. A profile applies at the next run or model switch.",
+    promptSnippet: "Per-model profiles: prompt text, context files, skills, tools",
+    promptGuidelines: [
+      "Use model_profile for a setting that should hold for one model only. Keep profiles small.",
+    ],
+    parameters: asSchema(ModelProfileParams),
+    outputSchema: asSchema(ProfileOutputSchema),
     execute: execute as ToolDefinition<TSchema, unknown>["execute"],
   };
 }

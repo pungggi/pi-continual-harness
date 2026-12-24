@@ -1,6 +1,7 @@
 // Model-facing tools. Two tools, kept lean for prompt economy:
 //  - harness_list:  read items (optionally by kind).
 //  - harness_mutate: apply a batch of structured CRUD deltas.
+//  - model_profile:  list, get, put and delete per-model profiles.
 //
 // Deltas — not prose rewrites — are the unit of self-improvement (ACE).
 // Each create requires `evidence`, so the model must ground every addition.
@@ -13,6 +14,7 @@ import type { AgentToolResult, ExtensionAPI } from "@earendil-works/pi-coding-ag
 import {
   harnessListTool,
   harnessMutateTool,
+  modelProfileTool,
   KIND_VALUES,
   MAX_CHECK_CHARS,
   MAX_CONTENT_CHARS,
@@ -23,6 +25,7 @@ import {
   type HarnessMutateParams,
 } from "./schemas.js";
 import { applyDeltas, getActiveModelKey, getState, listItems, makePersist } from "./store.js";
+import { executeModelProfile } from "./profile-runtime.js";
 import type { PersistFn } from "./store.js";
 import {
   audienceOf,
@@ -62,6 +65,7 @@ export function registerTools(pi: ExtensionAPI): void {
   pi.registerTool(
     harnessMutateTool(async (_toolCallId, params) => executeHarnessMutate(pi, params)),
   );
+  pi.registerTool(modelProfileTool(async (_toolCallId, params) => executeModelProfile(params, pi)));
 }
 
 // ---- boundary validation (the model-facing write path) -----------------------

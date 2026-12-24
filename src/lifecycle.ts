@@ -22,6 +22,7 @@ import {
   setSessionProject,
 } from "./store.js";
 import { loadTombstones } from "./tombstones.js";
+import { startProfiles } from "./profile-runtime.js";
 import {
   CONFIG_PATH,
   DEFAULT_CROSS_MODEL,
@@ -131,6 +132,19 @@ export async function onSessionStart(pi: ExtensionAPI, ctx: ExtensionContext): P
   } catch (err) {
     ctx.ui.notify(
       `Continual Harness: durable auto-import failed: ${(err as Error).message}`,
+      "warning",
+    );
+  }
+  // Model profiles (docs/PLAN-model-profiles.md): load the sidecar, restore
+  // exactly what the last profile took away (the `harness-profile` entry),
+  // then apply the profile of ctx.model — before any turn, so the first run
+  // already sees the profiled harness. Quiet when there is no profile and
+  // nothing recorded. Soft-fail like the sync above.
+  try {
+    await startProfiles(pi, ctx);
+  } catch (err) {
+    ctx.ui.notify(
+      `Continual Harness: model profiles were not applied: ${(err as Error).message}`,
       "warning",
     );
   }
