@@ -623,6 +623,66 @@ Not changed on purpose:
 - **`/harness push-mem --model`**: it keeps filtering by the raw owner, like
   the manual command it is.
 
+## Model profiles
+
+A **model profile** is a small set of per-model settings that the model writes
+through the `model_profile` tool: system prompt text, context files, skills,
+tools, MCP tools and a thinking level. Why: one model gets a different harness
+than another (a cheaper model fewer tools, one model family a skill hidden)
+with no config edit and no restart.
+
+A profile is keyed by an exact `provider/modelId` or by a glob. Every field is
+optional, and `put` replaces the profile of a key (it never merges):
+
+```js
+model_profile({ action: "put", key: "strata/*", profile: {
+  skills: { hide: ["pdf*", "xlsx"] },
+  tools: { deny: ["bash", "write"] },
+} })
+```
+
+Every model under `strata/` then runs without those skills and tools, from its
+next run on. The other actions are `list`, `get` and `delete`.
+
+- **When it applies**: at session start, at a model switch, and at the next
+  run after a `put` or a `delete`.
+- **Which profile wins**: an exact key beats a glob. Of two globs the more
+  specific one wins. An empty profile `{}` opts one model out of a glob.
+- **What it can hold**: `appendSystem` (at most 2000 characters),
+  `contextFiles` (file-name globs to leave out), `skills` (`show`, `hide`),
+  `tools` (`allow`, `deny`), `mcp` (`disable`) and `thinkingLevel`. `show` and
+  `allow` keep only matches; `hide` and `deny` drop matches. Each list holds
+  at most 20 entries of 200 characters.
+- **`model_profile` stays active under every profile**, so an `allow` list
+  never locks the model out of its only way to change or delete a profile.
+- **Storage**: one file, `~/.pi/agent/harness-state.profiles.json`. The scope
+  is the machine, not the project.
+- **Not covered by `/tree`.** Profiles live in that file, not in the session
+  tree. To undo one, call `model_profile` with `action: "delete"`.
+- **Loaded once per session.** A profile written in another session applies
+  after the next session start.
+- **A broken file never stops a session**: only the valid entries apply, and
+  the session gets one warning line.
+- **`/harness profiles`** lists every profile, the effective one for the
+  active model, and what is applied now. The command changes nothing.
+
+Limits in Pi:
+
+- **A profile cannot stop a baseline MCP server.** `mcp.disable` hides the
+  tools of the server (every tool named `mcp__<server>__*`) from the model.
+  The server process keeps running, and tools that tool search or codemode
+  expose stay reachable. A hard switch is `"enabled": false` in `mcp.json`.
+  `mcp.enable` adds no server: a profile cannot hold MCP config.
+- **A profile cannot hide a single tool's declaration.** A tool is active or
+  removed. Pi fills its `hiddenTools` list after the extension handlers run,
+  so a profile cannot keep a tool callable and leave its declaration out.
+- **Codemode and deferred tools stay callable** under `tools.allow` and
+  `tools.deny`.
+
+Written for Pi 1.11.0. The tests run against the 1.6.0 typings (the
+`@earendil-works/*` dev dependencies). Plan and evidence:
+[docs/PLAN-model-profiles.md](docs/PLAN-model-profiles.md).
+
 ## Injection selection (on by default)
 
 The harness ACCUMULATES notes (create / refine / auto-refine / outcome-promotion),

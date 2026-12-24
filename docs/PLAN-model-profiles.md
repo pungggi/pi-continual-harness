@@ -182,11 +182,29 @@ Done and committed:
 - `src/profiles.ts`: the pure half (key rule, validator, planners, file
   format).
 - `scripts/measure-tool-schema.mjs`: measures the third tool.
+- `src/profile-runtime.ts`: sidecar I/O, session entry, apply and restore.
+- Wiring: `entry.ts` (`registerTool`, `model_select`), `lifecycle.ts`,
+  `inject.ts`, `harness.ts` (`profiles` subcommand), `command-meta.ts`.
+- Both test files of section 9, and the edits to `test/entry.test.ts` and
+  `test/integration.test.ts`.
+- README section "Model profiles" and the CHANGELOG `[Unreleased]` entry.
 
-Not done:
+Test round (2026-12-24): `npm run check` is green with **1099 tests** in 40
+files (main 11dfb4e: 984). Statement coverage is 97.87 % in one run and
+97.75 % in a second (floor 95). The two runs differ in `config.ts` and
+`tombstones.ts`, files this branch does not touch.
 
-1. `src/profile-runtime.ts`: sidecar I/O, session entry, apply and restore.
-2. Wiring: `entry.ts` (`registerTool`, `model_select`), `lifecycle.ts`,
-   `inject.ts`, `harness.ts` (`profiles` subcommand), `command-meta.ts`.
-3. Both test files of section 9, and the edits to `test/entry.test.ts`.
-4. README section, CHANGELOG `[Unreleased]`, pull request.
+Two source fixes came out of that round (commit ab00a73):
+
+- `registerTools` did not register `model_profile`: the tool was defined but
+  not callable. `src/tools.ts` registers it now.
+- `/harness profiles` did not await its handler, so the command returned
+  before the report was shown. `src/harness.ts` awaits it now.
+
+Open:
+
+1. The pull request (branch `work/model-profiles` to `main`).
+2. The owner's decision on the flat shape (section 10). Measured on
+   2026-12-24 with a scratch script and the method of section 10: 545 tokens
+   with one description per list, 591 with the group text repeated, against
+   549 for the nested shape.
