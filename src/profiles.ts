@@ -432,10 +432,13 @@ export function sameNames(a: readonly string[], b: readonly string[]): boolean {
 /** The slice of Pi's `systemPromptOptions` a profile may change (the four the
  *  plan allows): structural, so pi's NormalizedBuildSystemPromptOptions fits
  *  without importing pi's internal type. */
-export interface PromptOptionsLike {
+export interface PromptOptionsLike<
+  S extends { name: string } = { name: string },
+  F extends { path: string; content: string } = { path: string; content: string },
+> {
   appendSystemPrompt: string;
-  contextFiles: Array<{ path: string; content: string }>;
-  skills: Array<{ name: string }>;
+  contextFiles: F[];
+  skills: S[];
   selectedTools: string[];
 }
 
@@ -459,10 +462,10 @@ function baseName(path: string): string {
  * is touched without a profile or without the matching field: a model without
  * a profile gets a byte-identical prompt. Returns whether anything changed.
  */
-export function patchPromptOptions(
-  options: PromptOptionsLike,
-  profile: ModelProfile | undefined,
-): boolean {
+export function patchPromptOptions<
+  S extends { name: string },
+  F extends { path: string; content: string },
+>(options: PromptOptionsLike<S, F>, profile: ModelProfile | undefined): boolean {
   if (profile === undefined) return false;
   let changed = false;
   if (profile.appendSystem !== undefined) {
@@ -519,4 +522,35 @@ export function summarizeProfile(profile: ModelProfile): string {
   group("mcp", ["enable", "disable"]);
   if (profile.thinkingLevel !== undefined) parts.push(`thinkingLevel ${profile.thinkingLevel}`);
   return parts.length > 0 ? parts.join("; ") : "no changes";
+}
+
+/**
+ * The entries of `profile` that cannot have an effect, each with the reason,
+ * judged against the `registered` tool names (the only half a tool call can
+ * see; prompt-side entries are applied at the next run and not judged here).
+ * `mcp.enable` never has one: a profile cannot add a server (plan 0.2).
+ * Pure.
+ */
+export function ineffectiveEntries(profile: ModelProfile, registered: readonly string[]): string[] {
+  const notes: string[] = [];
+  for (const server of profile.mcp?.enable ?? []) {
+    notes.push(`mcp.enable "${server}": a profile cannot add an MCP server`);
+  }
+  for (const [list, label] of [
+    [profile.tools?.allow, "tools.allow"],
+    [profile.tools?.deny, "tools.deny"],
+  ] as const) {
+    for (const pattern of list ?? []) {
+      if (!registered.some((name) => matchesGlob(pattern, name))) {
+        notes.push(`${label} "${pattern}": matches no registered tool`);
+      }
+    }
+  }
+  for (const server of profile.mcp?.disable ?? []) {
+    const prefix = mcpToolPrefix(server);
+    if (!registered.some((name) => name.startsWith(prefix))) {
+      notes.push(`mcp.disable "${server}": no tool of that server is registered`);
+    }
+  }
+  return notes;
 }
