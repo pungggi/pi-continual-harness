@@ -131,6 +131,7 @@ The model-facing tools:
   hidden by the model or kind filter (with a tally and a `model: "*"`
   pointer), so an empty list never reads as "broken".
 - `harness_mutate { deltas: [...] }` — apply a batch of `create` / `update` /
+- `model_profile { action, key, profile? }` — list, get, put or delete a per-model profile: appended system text, hidden context files, shown or hidden skills, allowed or denied tools, MCP servers to enable or disable, and a thinking level. It applies at session start, on a model change, and at the next run after a put.
   `delete` deltas. Every `create` requires `evidence`. New items are stamped
   automatically with the active model (see [Model binding](#model-binding-per-model-isolation)).
   `create`/`update` deltas also accept `scope: "global" | "project"` (the
@@ -904,7 +905,7 @@ implementation on first `propose()`) directly into
 migration; developed and tested against pi 1.5). Implemented:
 
 - Unified harness-state store with branch-local snapshots (`/tree` rollback).
-- Online `/refine` + `harness_mutate` / `harness_list` tools.
+- Online `/refine` + `harness_mutate` / `harness_list` / `model_profile` tools.
 - Two-way durable round-trip with pi-reflect (`/harness import|export|status`),
   **layered on per-item scope**: every item is `global` or `project`
   (`/harness move`, `/harness split`), and `/harness export|import` operate on
