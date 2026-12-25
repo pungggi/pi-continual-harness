@@ -343,6 +343,11 @@ const ProfileShape = {
       properties: { enable: ProfileGlobList, disable: ProfileGlobList },
       description: "MCP server names: disable hides a server's tools; enable adds none.",
     },
+    blocks: {
+      type: "object",
+      properties: { sections: ProfileGlobList, messages: ProfileGlobList },
+      description: "Prompt blocks to leave out: sections by tag name, messages by customType glob.",
+    },
     thinkingLevel: stringEnum(THINKING_LEVEL_VALUES, {
       description: "Thinking level while this model is active.",
     }),

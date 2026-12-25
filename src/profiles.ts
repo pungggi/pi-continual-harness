@@ -13,6 +13,7 @@
 //   skills         { show, hide }: globs on skill names
 //   tools          { allow, deny }: globs on tool names
 //   mcp            { enable, disable }: server names
+//   blocks         { sections, messages }: prompt blocks to leave out of the model context
 //   thinkingLevel  the level to set while the model is active
 //
 // Every field is optional; a profile with none ("{}") still counts, because an
@@ -46,6 +47,16 @@ export interface ProfileGroup {
   deny?: string[];
   enable?: string[];
   disable?: string[];
+  sections?: string[];
+  messages?: string[];
+}
+
+/** `blocks`: what a profile leaves out of the model context (plan section 12). */
+export interface ProfileBlocks {
+  /** System prompt sections to hide, by their XML tag name (`docs`). */
+  sections?: string[];
+  /** Globs on the `customType` of custom messages to hide. */
+  messages?: string[];
 }
 
 /** The model-written fields of a profile: what `put` accepts. */
@@ -55,6 +66,7 @@ export interface ProfileFields {
   skills?: ProfileGroup;
   tools?: ProfileGroup;
   mcp?: ProfileGroup;
+  blocks?: ProfileBlocks;
   thinkingLevel?: ThinkingLevel;
 }
 
@@ -161,8 +173,17 @@ const GROUPS: Record<string, readonly Group[]> = {
   skills: ["show", "hide"],
   tools: ["allow", "deny"],
   mcp: ["enable", "disable"],
+  blocks: ["sections", "messages"],
 };
-const FIELDS = ["appendSystem", "contextFiles", "skills", "tools", "mcp", "thinkingLevel"] as const;
+const FIELDS = [
+  "appendSystem",
+  "contextFiles",
+  "skills",
+  "tools",
+  "mcp",
+  "blocks",
+  "thinkingLevel",
+] as const;
 
 /** Normalize one name list: strings only, trimmed, deduplicated, at most
  *  MAX_PROFILE_LIST_ITEMS entries of MAX_PROFILE_PATTERN_CHARS characters. */
@@ -234,7 +255,7 @@ export function normalizeProfileFields(
       if ("error" in r) return r;
       if (r.list.length > 0) out[list] = r.list;
     }
-    if (Object.keys(out).length > 0) fields[name as "skills" | "tools" | "mcp"] = out;
+    if (Object.keys(out).length > 0) fields[name as "skills" | "tools" | "mcp" | "blocks"] = out;
   }
   const level = rec.thinkingLevel;
   if (level !== undefined) {
@@ -497,6 +518,45 @@ export function patchPromptOptions<
   return changed;
 }
 
+// ---- hidden blocks ---------------------------------------------------------
+
+/** A section name is data, never a pattern: escape it for a RegExp. */
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Leave the sections named in `names` out of a prompt text. Pi wraps every
+ * section but the preamble as `<name>\n…\n</name>` (`dist/core/system-prompt.js`,
+ * `buildSystemPromptSections`), so one block runs from its opening tag to the
+ * first `\n</name>`, across any number of lines. Where a block separated two
+ * parts, one separator stays. A name that matches nothing changes nothing.
+ * Pure.
+ */
+export function stripSectionBlocks(text: string, names: readonly string[]): string {
+  let out = text;
+  for (const name of names) {
+    const tag = escapeRegExp(name);
+    const block = new RegExp(`(\n\n)?<${tag}>\n[^]*?\n</${tag}>(\n\n)?`, "g");
+    out = out.replace(block, (_match, before: string | undefined, after: string | undefined) =>
+      before || after ? "\n\n" : "",
+    );
+  }
+  return out;
+}
+
+/**
+ * Leave the custom messages out whose `customType` matches one of `patterns`
+ * (the profile glob rule). A message without a `customType` always stays.
+ * Returns a new list; nothing is dropped from one without a match. Pure.
+ */
+export function withoutMessages<M extends { customType?: string }>(
+  messages: readonly M[],
+  patterns: readonly string[] | undefined,
+): M[] {
+  return messages.filter((m) => m.customType === undefined || !matchesAny(patterns, m.customType));
+}
+
 // ---- listing ----------------------------------------------------------------
 
 /** One line that sums up a profile, for the tool's `list` and
@@ -520,6 +580,12 @@ export function summarizeProfile(profile: ModelProfile): string {
   group("skills", ["show", "hide"]);
   group("tools", ["allow", "deny"]);
   group("mcp", ["enable", "disable"]);
+  if (profile.blocks?.sections !== undefined) {
+    parts.push(`blocks.sections ${profile.blocks.sections.join(", ")}`);
+  }
+  if (profile.blocks?.messages !== undefined) {
+    parts.push(`blocks.messages ${profile.blocks.messages.join(", ")}`);
+  }
   if (profile.thinkingLevel !== undefined) parts.push(`thinkingLevel ${profile.thinkingLevel}`);
   return parts.length > 0 ? parts.join("; ") : "no changes";
 }

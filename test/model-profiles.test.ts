@@ -30,8 +30,10 @@ import {
   sameNames,
   serializeProfilesFile,
   sortProfiles,
+  stripSectionBlocks,
   summarizeProfile,
   validateProfileParams,
+  withoutMessages,
   type ModelProfile,
   type ProfileFields,
   type ProfileRequest,
@@ -854,6 +856,13 @@ describe("model_profile schema equals the TypeBox build", () => {
         "MCP server names: disable hides a server's tools; enable adds none.",
       ),
     ),
+    blocks: Type.Optional(
+      group(
+        "sections",
+        "messages",
+        "Prompt blocks to leave out: sections by tag name, messages by customType glob.",
+      ),
+    ),
     thinkingLevel: Type.Optional(
       enumOf(THINKING_LEVEL_VALUES, { description: "Thinking level while this model is active." }),
     ),
@@ -915,7 +924,7 @@ describe("token ceiling of model_profile", () => {
   // request, so this text is a fixed per-request cost for every user. With
   // the codemode extension on, Pi appends one line to the description of a
   // tool that has an outputSchema — the basis of scripts/measure-tool-schema.mjs
-  // (plan section 10: 549 measured, ceiling 560). test/schemas.test.ts pins
+  // (plan section 10: 549 at a6efb06, 636 with `blocks`, ceiling 650). test/schemas.test.ts pins
   // the other two tools without that line.
   function declaredTokens(tool: {
     name: string;
@@ -932,10 +941,10 @@ describe("token ceiling of model_profile", () => {
     return Math.ceil(JSON.stringify(declared).length / 3.5);
   }
 
-  it("stays within 560 declared tokens", () => {
+  it("stays within 650 declared tokens", () => {
     expect(
       declaredTokens(modelProfileTool(async () => ({ content: [], details: undefined }))),
-    ).toBeLessThanOrEqual(560);
+    ).toBeLessThanOrEqual(650);
   });
 });
 
@@ -950,3 +959,84 @@ function diffPaths(a: unknown, b: unknown, path = "", out: string[] = []): strin
   }
   return out;
 }
+
+describe("blocks: what a profile leaves out of the model context (plan section 12)", () => {
+  // Pi's section format (dist/core/system-prompt.js, buildSystemPromptSections):
+  // every section but the preamble is `<name>\n…\n</name>`.
+  const block = (name: string, body: string) => `<${name}>\n${body}\n</${name}>`;
+  const tools = block("tools", "- read");
+  const docs = block("docs", "Pi documentation:\n- Main documentation: README.md");
+  const context = block(
+    "project_context",
+    'Project-specific instructions:\n<project_instructions path="AGENTS.md">\nL1\nL2\n</project_instructions>',
+  );
+  const custom = block("context_search_guidelines", "`context_search` searches.");
+  const addendum = block("addendum", "APPEND_SYSTEM text");
+  const prompt = ["You are pi.", tools, docs, context, custom, addendum].join("\n\n");
+
+  it("normalizes like the other groups, and drops what is empty", () => {
+    expect(
+      normalizeProfileFields({ blocks: { sections: [" docs "], messages: ["a*", "a*"] } }),
+    ).toEqual({ fields: { blocks: { sections: ["docs"], messages: ["a*"] } } });
+    expect(normalizeProfileFields({ blocks: { sections: [], messages: [] } })).toEqual({
+      fields: {},
+    });
+    expect(normalizeProfileFields({ blocks: {} })).toEqual({ fields: {} });
+    expect(normalizeProfileFields({ blocks: ["docs"] })).toEqual({
+      error: "profile.blocks must be an object",
+    });
+    expect(normalizeProfileFields({ blocks: { docs: [] } })).toEqual({
+      error: 'profile.blocks: unknown field "docs"',
+    });
+    expect(normalizeProfileFields({ blocks: { messages: [""] } })).toEqual({
+      error: "profile.blocks.messages must not hold an empty entry",
+    });
+    expect(
+      normalizeProfileFields({
+        blocks: { sections: Array.from({ length: MAX_PROFILE_LIST_ITEMS + 1 }, (_, i) => `s${i}`) },
+      }),
+    ).toEqual({ error: `profile.blocks.sections exceeds maxItems ${MAX_PROFILE_LIST_ITEMS}` });
+  });
+
+  it("round-trips through the sidecar, in the declared field order", () => {
+    const p = stored("zai/*", {
+      blocks: { sections: ["docs"], messages: ["context-engine-*"] },
+      thinkingLevel: "high",
+    });
+    const parsed = parseProfilesFile(serializeProfilesFile([p]));
+    expect(parsed.profiles).toEqual([p]);
+    expect(Object.keys(parsed.profiles[0] ?? {}).slice(4)).toEqual(["blocks", "thinkingLevel"]);
+    expect(summarizeProfile(p)).toBe(
+      "blocks.sections docs; blocks.messages context-engine-*; thinkingLevel high",
+    );
+  });
+
+  it("stripSectionBlocks removes the named blocks, across lines, and nothing else", () => {
+    const out = stripSectionBlocks(prompt, [
+      "docs",
+      "project_context",
+      "context_search_guidelines",
+    ]);
+    expect(out).toBe(["You are pi.", tools, addendum].join("\n\n"));
+  });
+
+  it("is byte-identical without a matching tag, and reads a name as literal", () => {
+    expect(stripSectionBlocks(prompt, [])).toBe(prompt);
+    expect(stripSectionBlocks(prompt, ["read"])).toBe(prompt); // content, not a tag
+    expect(stripSectionBlocks(prompt, [".*", "tools>]"])).toBe(prompt);
+  });
+
+  it("withoutMessages drops the custom messages whose customType matches", () => {
+    const messages = [
+      { role: "user", content: "hi" },
+      { role: "custom", customType: "context-engine-bootstrap", content: "b" },
+      { role: "custom", customType: "pi-posh-git-note", content: "n" },
+      { role: "custom", customType: "harness-x", content: "h" },
+    ];
+    const kept = withoutMessages(messages, ["context-engine-*", "pi-posh-git-note"]);
+    expect(kept.map((m) => m.content)).toEqual(["hi", "h"]);
+    expect(messages).toHaveLength(4); // the input is not modified
+    expect(withoutMessages(messages, [])).toEqual(messages);
+    expect(withoutMessages(messages, undefined)).toEqual(messages);
+  });
+});
