@@ -31,7 +31,7 @@ import { resetOutcome } from "../src/outcome.js";
 import { resetDurableSync } from "../src/durable.js";
 import { runRefine } from "../src/refine.js";
 import { registerProposer } from "../src/proposer.js";
-import { makeFakePi } from "./helpers.js";
+import { makeFakePi, START_OPTIONS } from "./helpers.js";
 
 // Prime the config cache with defaults before each test so handlers never read
 // the developer's real ~/.pi/agent/harness.json (which may opt into autoImport
@@ -143,7 +143,13 @@ describe("injection — before_agent_start bridge + context_with_system render",
     // (the bridge), then the per-request render happens in context_with_system.
     await fire(
       "before_agent_start",
-      { type: "before_agent_start", messageType: "user", systemPrompt: "BASE", prompt: "hi" },
+      {
+        type: "before_agent_start",
+        messageType: "user",
+        systemPrompt: "BASE",
+        prompt: "hi",
+        systemPromptOptions: START_OPTIONS,
+      },
       ctx(),
     );
     const [ret] = (await fire(
@@ -167,7 +173,13 @@ describe("injection — before_agent_start bridge + context_with_system render",
     await fire("session_start", { reason: "startup" }, ctx());
     await fire(
       "before_agent_start",
-      { type: "before_agent_start", messageType: "user", systemPrompt: "BASE", prompt: "hi" },
+      {
+        type: "before_agent_start",
+        messageType: "user",
+        systemPrompt: "BASE",
+        prompt: "hi",
+        systemPromptOptions: START_OPTIONS,
+      },
       ctx(),
     );
 
@@ -216,7 +228,13 @@ describe("injection — before_agent_start bridge + context_with_system render",
     await fire("session_start", { reason: "startup" }, ctx());
     await fire(
       "before_agent_start",
-      { type: "before_agent_start", messageType: "user", systemPrompt: "BASE", prompt: "hi" },
+      {
+        type: "before_agent_start",
+        messageType: "user",
+        systemPrompt: "BASE",
+        prompt: "hi",
+        systemPromptOptions: START_OPTIONS,
+      },
       ctx(),
     );
     await (tools.get("harness_mutate")!.execute as (...a: unknown[]) => Promise<unknown>)(
@@ -273,7 +291,13 @@ describe("injection — before_agent_start bridge + context_with_system render",
     await fire("session_start", { reason: "startup" }, ctx());
     await fire(
       "before_agent_start",
-      { type: "before_agent_start", messageType: "user", systemPrompt: "BASE", prompt: "hi" },
+      {
+        type: "before_agent_start",
+        messageType: "user",
+        systemPrompt: "BASE",
+        prompt: "hi",
+        systemPromptOptions: START_OPTIONS,
+      },
       ctx(),
     );
     await (tools.get("harness_mutate")!.execute as (...a: unknown[]) => Promise<unknown>)(
@@ -323,7 +347,13 @@ describe("injection — before_agent_start bridge + context_with_system render",
     continualHarness(pi);
     await fire(
       "before_agent_start",
-      { type: "before_agent_start", messageType: "user", systemPrompt: "BASE", prompt: "hi" },
+      {
+        type: "before_agent_start",
+        messageType: "user",
+        systemPrompt: "BASE",
+        prompt: "hi",
+        systemPromptOptions: START_OPTIONS,
+      },
       ctx(),
     );
     const [ret] = await fire(
@@ -357,7 +387,13 @@ describe("context_with_system injection selection (default on, opt-out)", () => 
       applyDeltas(items, () => {});
       await fire(
         "before_agent_start",
-        { type: "before_agent_start", messageType: "user", systemPrompt: "BASE", prompt: "hi" },
+        {
+          type: "before_agent_start",
+          messageType: "user",
+          systemPrompt: "BASE",
+          prompt: "hi",
+          systemPromptOptions: START_OPTIONS,
+        },
         ctx(),
       ); // cache the active model
       const [ret] = (await fire(

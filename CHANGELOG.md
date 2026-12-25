@@ -8,6 +8,32 @@ Releases are tag-driven (`vX.Y.Z`) and published by GitHub Actions via npm
 Trusted Publishing. This file begins at 0.7.0; earlier releases are recorded in
 the git tags (`git tag -l`) and the [GitHub release history](https://github.com/pungggi/pi-continual-harness/releases).
 
+## [Unreleased]
+
+### Changed
+
+- **`model_profile` is active only under a matching profile.** A session whose
+  model has no profile loses the tool. A profile's `tools.allow` and
+  `tools.deny` may remove it too. This supersedes the 0.28.0 line "stays
+  active under every profile".
+- **`/harness profiles put <key> <json>` and `/harness profiles delete <key>`**
+  let the owner write a profile: same validation as the tool, source `tool`.
+- **A put or a delete is refused while the profiles file is unusable** (not
+  valid JSON, unreadable, or with a dropped entry). Before, the write rebuilt
+  the file from what could be read, and the other profiles were lost.
+
+### Added
+
+- **`blocks`** in a profile: `sections` (prompt sections to leave out) and
+  `messages` (custom messages by `customType` glob), applied in
+  `context_with_system`.
+
+### Fixed
+
+- **A profile glob with many stars no longer blocks the session.** Patterns
+  are matched by a linear walk, not by a regex: `*a*aa*aaa*…` over a long run
+  of `a` took seconds to minutes before. The answers are the same.
+
 ## [0.28.0] — 2026-12-25
 
 ### Added

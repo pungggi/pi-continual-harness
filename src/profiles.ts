@@ -13,6 +13,7 @@
 //   skills         { show, hide }: globs on skill names
 //   tools          { allow, deny }: globs on tool names
 //   mcp            { enable, disable }: server names
+//   blocks         { sections, messages }: prompt blocks to leave out of the model context
 //   thinkingLevel  the level to set while the model is active
 //
 // Every field is optional; a profile with none ("{}") still counts, because an
@@ -22,8 +23,11 @@
 // wins: more literal characters, then the longer pattern, then the lexical
 // order (so the result never depends on file order).
 //
-// WHY A PROFILE NEVER REMOVES model_profile: it is the only write surface. An
-// allow list that forgot it would lock the model out of its own profile.
+// RULES FOR model_profile (plan section 12): the tool is active only under a
+// matching profile (rule 1), and that profile may remove it with `tools.allow`
+// or `tools.deny` (rule 2). The tool list of a profile is the owner's choice;
+// the human keeps two surfaces no profile touches: the sidecar file and
+// `/harness profiles put|delete`.
 
 import {
   MAX_PROFILE_APPEND_CHARS,
@@ -46,6 +50,16 @@ export interface ProfileGroup {
   deny?: string[];
   enable?: string[];
   disable?: string[];
+  sections?: string[];
+  messages?: string[];
+}
+
+/** `blocks`: what a profile leaves out of the model context (plan section 12). */
+export interface ProfileBlocks {
+  /** System prompt sections to hide, by their XML tag name (`docs`). */
+  sections?: string[];
+  /** Globs on the `customType` of custom messages to hide. */
+  messages?: string[];
 }
 
 /** The model-written fields of a profile: what `put` accepts. */
@@ -55,6 +69,7 @@ export interface ProfileFields {
   skills?: ProfileGroup;
   tools?: ProfileGroup;
   mcp?: ProfileGroup;
+  blocks?: ProfileBlocks;
   thinkingLevel?: ThinkingLevel;
 }
 
@@ -79,21 +94,44 @@ export const PROFILES_FILE_VERSION = 1;
 
 /**
  * Pi's pattern rule for tool names (`--tools`, `toolExposure`; mcp.md):
- * `*` matches any characters, every other character is literal. Anchored, so
- * a pattern must match the whole name. Mirrored here on purpose, so a profile
- * glob means what a `--tools` pattern means.
+ * `*` matches any characters (none included), every other character is
+ * literal. Anchored, so a pattern must match the whole name. Mirrored here on
+ * purpose, so a profile glob means what a `--tools` pattern means.
+ *
+ * No regex: `*a*aa*aaa*…` as a regex backtracks over every split of a long
+ * run of `a` and can run for minutes. This walk is greedy and never steps
+ * back: `star` is the last `*` met, `resume` the name position its tail is
+ * matched from. A mismatch moves `resume` one ahead (it only moves forward).
+ * Pure.
  */
-export function globToRegExp(pattern: string): RegExp {
-  const source = pattern
-    .split("*")
-    .map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&"))
-    .join(".*");
-  return new RegExp(`^${source}$`);
+export function globMatch(pattern: string, name: string): boolean {
+  let p = 0; // position in the pattern
+  let n = 0; // position in the name
+  let star = -1; // position of the last `*` in the pattern, -1 when there is none yet
+  let resume = 0; // the name position the text after `star` is matched from
+  while (n < name.length) {
+    if (p < pattern.length && pattern[p] === "*") {
+      star = p++;
+      resume = n;
+    } else if (p < pattern.length && pattern[p] === name[n]) {
+      p++;
+      n++;
+    } else if (star !== -1) {
+      // The tail after the last `*` matched too little: let that `*` take
+      // one more character and try the tail again.
+      p = star + 1;
+      n = ++resume;
+    } else {
+      return false;
+    }
+  }
+  while (p < pattern.length && pattern[p] === "*") p++; // trailing `*` takes the rest
+  return p === pattern.length;
 }
 
 /** Whether `pattern` (an exact name or a glob) matches `name`. Pure. */
 export function matchesGlob(pattern: string, name: string): boolean {
-  return pattern === name || (pattern.includes("*") && globToRegExp(pattern).test(name));
+  return globMatch(pattern, name);
 }
 
 /** Whether `name` matches any pattern of a list. An absent or empty list
@@ -161,8 +199,17 @@ const GROUPS: Record<string, readonly Group[]> = {
   skills: ["show", "hide"],
   tools: ["allow", "deny"],
   mcp: ["enable", "disable"],
+  blocks: ["sections", "messages"],
 };
-const FIELDS = ["appendSystem", "contextFiles", "skills", "tools", "mcp", "thinkingLevel"] as const;
+const FIELDS = [
+  "appendSystem",
+  "contextFiles",
+  "skills",
+  "tools",
+  "mcp",
+  "blocks",
+  "thinkingLevel",
+] as const;
 
 /** Normalize one name list: strings only, trimmed, deduplicated, at most
  *  MAX_PROFILE_LIST_ITEMS entries of MAX_PROFILE_PATTERN_CHARS characters. */
@@ -232,9 +279,25 @@ export function normalizeProfileFields(
       if (v === undefined) continue;
       const r = readList(v, `profile.${name}.${list}`);
       if ("error" in r) return r;
+      // `blocks.sections` hides sections by their exact tag name: a glob has
+      // no effect there, and the preamble has no tag at all. Both would be
+      // accepted and hide nothing, so they are refused here, with the reason.
+      if (name === "blocks" && list === "sections") {
+        const glob = r.list.find((entry) => entry.includes("*"));
+        if (glob !== undefined) {
+          return {
+            error: `profile.blocks.sections: sections are hidden by name, not by a glob: "${glob}"`,
+          };
+        }
+        if (r.list.includes("preamble")) {
+          return {
+            error: 'profile.blocks.sections: "preamble" has no tag, so it cannot be hidden',
+          };
+        }
+      }
       if (r.list.length > 0) out[list] = r.list;
     }
-    if (Object.keys(out).length > 0) fields[name as "skills" | "tools" | "mcp"] = out;
+    if (Object.keys(out).length > 0) fields[name as "skills" | "tools" | "mcp" | "blocks"] = out;
   }
   const level = rec.thinkingLevel;
   if (level !== undefined) {
@@ -397,10 +460,13 @@ export function mcpToolPrefix(server: string): string {
 }
 
 /**
- * The tools that stay active under `profile`, from the `candidates` (the
- * unprofiled active set). Rules, in order: `model_profile` always stays; an
- * `allow` list keeps only its matches; a `deny` list drops its matches; an
- * `mcp.disable` entry drops every tool of that server. The order of the
+ * The tools that stay active from the `candidates` (the unprofiled active
+ * set). Without a profile one tool stays out: `model_profile` is active only
+ * under a matching profile (plan section 12, rule 1). Under a profile, in
+ * order: an `allow` list keeps only its matches; a `deny` list drops its
+ * matches; an `mcp.disable` entry drops every tool of that server. The lists
+ * treat `model_profile` like any other tool, so a profile may remove it
+ * (rule 2); `mcp.disable` cannot, as it names servers. The order of the
  * candidates is kept (Pi treats the active tools as a set and keeps the order
  * of the ones that stay). Pure.
  */
@@ -408,12 +474,13 @@ export function planTools(
   candidates: readonly string[],
   profile: ModelProfile | undefined,
 ): string[] {
-  if (profile === undefined) return [...candidates];
+  if (profile === undefined) {
+    return candidates.filter((name) => name !== MODEL_PROFILE_TOOL);
+  }
   const allow = profile.tools?.allow;
   const deny = profile.tools?.deny;
   const disabled = profile.mcp?.disable ?? [];
   return candidates.filter((name) => {
-    if (name === MODEL_PROFILE_TOOL) return true;
     if (allow !== undefined && !matchesAny(allow, name)) return false;
     if (matchesAny(deny, name)) return false;
     return !disabled.some((server) => name.startsWith(mcpToolPrefix(server)));
@@ -497,6 +564,127 @@ export function patchPromptOptions<
   return changed;
 }
 
+// ---- hidden blocks ---------------------------------------------------------
+
+/** A section name is data, never a pattern: escape it for a RegExp. */
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Leave the sections named in `names` out of a prompt text. Pi wraps every
+ * section but the preamble as `<name>\n…\n</name>` (`dist/core/system-prompt.js`,
+ * `buildSystemPromptSections`), so one block runs from its opening tag to the
+ * first `\n</name>`, across any number of lines. Where a block separated two
+ * parts, one separator stays. A name that matches nothing changes nothing.
+ * Pure.
+ */
+export function stripSectionBlocks(text: string, names: readonly string[]): string {
+  let out = text;
+  for (const name of names) {
+    const tag = escapeRegExp(name);
+    const block = new RegExp(`(\n\n)?<${tag}>\n[^]*?\n</${tag}>(\n\n)?`, "g");
+    out = out.replace(block, (_match, before: string | undefined, after: string | undefined) =>
+      before || after ? "\n\n" : "",
+    );
+  }
+  return out;
+}
+
+/**
+ * Leave the custom messages out whose `customType` matches one of `patterns`
+ * (the profile glob rule). A message without a `customType` always stays.
+ * Returns a new list; nothing is dropped from one without a match. Pure.
+ */
+export function withoutMessages<M>(
+  messages: readonly M[],
+  patterns: readonly string[] | undefined,
+): M[] {
+  // Unconstrained on purpose: a constraint made only of optional fields
+  // (`customType?`) rejects every message role that has none.
+  return messages.filter((m) => {
+    const { customType } = m as { customType?: string };
+    return customType === undefined || !matchesAny(patterns, customType);
+  });
+}
+
+// ---- hidden blocks: the request's system messages ---------------------------
+
+/** What `withoutSections` reads of a message: pi's `SystemMessage` fields, loosely. */
+export interface SystemMessageLike {
+  role: string;
+  content?: unknown;
+  /** pi's `SystemMessage.sections`: the leading system message holds the prompt
+   *  by name (`<name>\n…\n</name>`), a later one holds a patch by name (`null`
+   *  removes the section). */
+  sections?: Record<string, string | null>;
+  toolsAdded?: readonly unknown[];
+  toolsRemoved?: readonly unknown[];
+}
+
+/** True when a system message carries no text, no section and no tool declaration. */
+function carriesNothing(message: SystemMessageLike): boolean {
+  const text =
+    message.content === undefined
+      ? ""
+      : typeof message.content === "string"
+        ? message.content
+        : " ";
+  return (
+    text === "" &&
+    Object.keys(message.sections ?? {}).length === 0 &&
+    (message.toolsAdded?.length ?? 0) === 0 &&
+    (message.toolsRemoved?.length ?? 0) === 0
+  );
+}
+
+/**
+ * Leave the sections named in `names` out of the request's messages — the half
+ * of a profile's `blocks.sections` that `context_with_system` applies. Pi hands
+ * that hook the transcript, and there the prompt is structured
+ * (`dist/core/system-prompt.js`, `buildSystemPromptState`): the leading system
+ * message has an empty `content` and a `sections` record (name →
+ * `<name>\n…\n</name>`), and a later system message patches sections by name. So a
+ * named section is a key to drop, on every system message, or a later patch
+ * would add it back. A system message that carries its text flat instead (a
+ * prompt an extension added as text) is cut with `stripSectionBlocks`. The
+ * preamble has no tag, so it is never a block. A later system message left with
+ * nothing to carry is left out; the leading one always stays. Returns a new
+ * list and new messages; nothing matches, nothing changes. Pure.
+ */
+export function withoutSections<M extends SystemMessageLike>(
+  messages: readonly M[],
+  names: readonly string[],
+): M[] {
+  const tags = names.filter((name) => name !== "preamble");
+  const out: M[] = [];
+  messages.forEach((message, index) => {
+    if (message.role !== "system" || tags.length === 0) {
+      out.push(message);
+      return;
+    }
+    let next = message;
+    const sections = message.sections;
+    if (sections !== undefined) {
+      const kept = Object.fromEntries(
+        Object.entries(sections).filter(([name]) => !tags.includes(name)),
+      );
+      if (Object.keys(kept).length !== Object.keys(sections).length) {
+        const { sections: _cut, ...rest } = message;
+        // A spread off the original keeps the key order of the message pi built.
+        next = (Object.keys(kept).length === 0 ? rest : { ...message, sections: kept }) as M;
+      }
+    }
+    if (typeof next.content === "string") {
+      const text = stripSectionBlocks(next.content, tags);
+      if (text !== next.content) next = { ...next, content: text };
+    }
+    if (index > 0 && next !== message && carriesNothing(next)) return;
+    out.push(next);
+  });
+  return out;
+}
+
 // ---- listing ----------------------------------------------------------------
 
 /** One line that sums up a profile, for the tool's `list` and
@@ -520,6 +708,12 @@ export function summarizeProfile(profile: ModelProfile): string {
   group("skills", ["show", "hide"]);
   group("tools", ["allow", "deny"]);
   group("mcp", ["enable", "disable"]);
+  if (profile.blocks?.sections !== undefined) {
+    parts.push(`blocks.sections ${profile.blocks.sections.join(", ")}`);
+  }
+  if (profile.blocks?.messages !== undefined) {
+    parts.push(`blocks.messages ${profile.blocks.messages.join(", ")}`);
+  }
   if (profile.thinkingLevel !== undefined) parts.push(`thinkingLevel ${profile.thinkingLevel}`);
   return parts.length > 0 ? parts.join("; ") : "no changes";
 }

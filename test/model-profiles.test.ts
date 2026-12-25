@@ -6,14 +6,15 @@
 //
 // Every rule pinned here is one a model meets through `model_profile`: a
 // rejection names the field, an unchanged store rewrites a byte-identical file,
-// and no profile can lock the model out of its own profile tool.
+// and the profile tool follows the same two rules as every other tool (plan
+// section 12).
 
 import { describe, expect, it } from "vitest";
 import { Type } from "typebox";
 import {
   PROFILE_SOURCE_TOOL,
   PROFILES_FILE_VERSION,
-  globToRegExp,
+  globMatch,
   ineffectiveEntries,
   isProfileKey,
   matchesAny,
@@ -30,8 +31,10 @@ import {
   sameNames,
   serializeProfilesFile,
   sortProfiles,
+  stripSectionBlocks,
   summarizeProfile,
   validateProfileParams,
+  withoutMessages,
   type ModelProfile,
   type ProfileFields,
   type ProfileRequest,
@@ -104,18 +107,75 @@ const FULL: ProfileFields = {
 
 describe("key rule: pattern matching (Pi's --tools rule, mirrored)", () => {
   it("is anchored: a pattern must match the whole name", () => {
-    expect(globToRegExp("strata/*").test("strata/a")).toBe(true);
-    expect(globToRegExp("strata/*").test("strata/a/b")).toBe(true); // * spans "/"
-    expect(globToRegExp("strata/*").test("xstrata/a")).toBe(false);
-    expect(globToRegExp("strata/*").test("strata")).toBe(false);
+    expect(globMatch("strata/*", "strata/a")).toBe(true);
+    expect(globMatch("strata/*", "strata/a/b")).toBe(true); // * spans "/"
+    expect(globMatch("strata/*", "xstrata/a")).toBe(false);
+    expect(globMatch("strata/*", "strata")).toBe(false);
   });
 
   it("treats every character but * as literal, regex metacharacters included", () => {
-    expect(globToRegExp("z-ai/glm-5.4").test("z-ai/glm-5.4")).toBe(true);
-    expect(globToRegExp("z-ai/glm-5.4").test("z-ai/glm-5x4")).toBe(false);
-    expect(globToRegExp("a.b+c").test("a.b+c")).toBe(true);
-    expect(globToRegExp("a.b+c").test("axbxc")).toBe(false);
-    expect(globToRegExp("v[1]").test("v1")).toBe(false);
+    expect(globMatch("z-ai/glm-5.4", "z-ai/glm-5.4")).toBe(true);
+    expect(globMatch("z-ai/glm-5.4", "z-ai/glm-5x4")).toBe(false);
+    expect(globMatch("a.b+c", "a.b+c")).toBe(true);
+    expect(globMatch("a.b+c", "axbxc")).toBe(false);
+    expect(globMatch("v[1]", "v1")).toBe(false);
+  });
+
+  // The third column is what the regex matcher said that this walk replaced
+  // (`^`, the parts joined by `.*`, `$`): read from it before the change.
+  it("globMatch gives the answers of the regex matcher it replaced, pair by pair", () => {
+    const table: Array<[pattern: string, name: string, matches: boolean]> = [
+      ["zai/glm-5.4", "zai/glm-5.4", true],
+      ["zai/glm-5.4", "zai/glm-5x4", false],
+      ["glm", "zai/glm-5.4", false],
+      ["strata/*", "strata/a", true],
+      ["strata/*", "strata/a/b", true],
+      ["strata/*", "xstrata/a", false],
+      ["strata/*", "strata", false],
+      ["*", "anything", true],
+      ["*", "", true],
+      ["*a", "aaa", true],
+      ["a*", "aaa", true],
+      ["*a*", "banana", true],
+      ["*a*", "bn", false],
+      ["a*a", "aaa", true],
+      ["a*a*a", "aaaa", true],
+      ["a*a*a", "aa", false],
+      ["**", "x/y", true],
+      ["a**b", "axxb", true],
+      ["mcp__*", "mcp__fs__read", true],
+      ["mcp__*", "read", false],
+      ["*.b+c", "a.b+c", true],
+      ["*.b+c", "axbxc", false],
+      ["v[1]", "v1", false],
+      ["v[1]", "v[1]", true],
+      ["(x)?^$|{y}", "(x)?^$|{y}", true],
+      ["a\\b", "a\\b", true],
+      ["ünï*", "ünïcode", true],
+      ["*çe", "garçonçe", true],
+      ["*a*aa*aaa", "aaaaaa", true],
+      ["*a*aa*aaa", "aaaaab", false],
+      ["*-", "-x-", true],
+    ];
+    expect(table.length).toBeGreaterThanOrEqual(20);
+    for (const [pattern, name, matches] of table) {
+      expect(globMatch(pattern, name), `${pattern} ~ ${name}`).toBe(matches);
+      expect(matchesGlob(pattern, name), `${pattern} ~ ${name}`).toBe(matches);
+    }
+  });
+
+  it("a pathological pattern finishes at once: no regex, so no backtracking", () => {
+    // The regex matcher needed 6.6 s for 12 of these stars and over 15 s for 14.
+    const pattern = `${"*a".repeat(16)}*b`;
+    const name = "a".repeat(44);
+    const started = Date.now();
+    expect(globMatch(pattern, name)).toBe(false);
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(globMatch(pattern, `${name}b`)).toBe(true); // the run the pattern is made for
+    // The shape of the finding: runs that grow, and a name that just falls short.
+    const growing = `${Array.from({ length: 12 }, (_, i) => `*${"a".repeat(i + 1)}`).join("")}*c`;
+    expect(globMatch(growing, `${"a".repeat(77)}c`)).toBe(false); // one a short
+    expect(globMatch(growing, `${"a".repeat(78)}c`)).toBe(true);
   });
 
   it("matchesGlob: without * it is an exact comparison", () => {
@@ -595,38 +655,58 @@ describe("planTools: what stays active under a profile", () => {
   ];
   const plan = (fields: ProfileFields) => planTools(candidates, stored("zai/*", fields));
 
-  it("without a profile every candidate stays, as a copy", () => {
-    const planned = planTools(candidates, undefined);
-    expect(planned).toEqual(candidates);
-    expect(planned).not.toBe(candidates);
+  it("without a profile every candidate stays but model_profile, as a copy", () => {
+    const ungated = candidates.filter((name) => name !== MODEL_PROFILE_TOOL);
+    expect(planTools(candidates, undefined)).toEqual(ungated);
+    expect(planTools(candidates, undefined)).not.toBe(candidates);
+    expect(planTools(["read", "write"], undefined)).toEqual(["read", "write"]);
     expect(plan({})).toEqual(candidates);
   });
 
   it("allow keeps only its matches, in the candidates' order", () => {
     expect(plan({ tools: { allow: ["mcp__fs__*", "read"] } })).toEqual([
       "read",
-      MODEL_PROFILE_TOOL,
       "mcp__fs__read",
       "mcp__fs__write",
     ]);
+    // named (exactly or by glob), it is a match like any other
+    expect(plan({ tools: { allow: ["read", "model_*"] } })).toEqual(["read", MODEL_PROFILE_TOOL]);
+    expect(plan({ tools: { allow: ["read", MODEL_PROFILE_TOOL] } })).toEqual([
+      "read",
+      MODEL_PROFILE_TOOL,
+    ]);
   });
 
-  it("model_profile survives every list: it is the only write surface", () => {
-    // an allow list that forgot it ...
-    expect(plan({ tools: { allow: ["read"] } })).toEqual(["read", MODEL_PROFILE_TOOL]);
-    // ... a deny list that names it (or everything) ...
+  it("rule 2: a profile may remove model_profile with tools.allow or tools.deny", () => {
+    // an allow list that does not name it leaves it out ...
+    expect(plan({ tools: { allow: ["read"] } })).toEqual(["read"]);
+    expect(plan({ tools: { allow: [] } })).toEqual([]);
+    // ... a deny list that names it, by glob or as everything ...
     expect(plan({ tools: { deny: [MODEL_PROFILE_TOOL, "mcp__*"] } })).toEqual([
       "read",
       "write",
       "edit",
-      MODEL_PROFILE_TOOL,
     ]);
-    expect(plan({ tools: { deny: ["*"] } })).toEqual([MODEL_PROFILE_TOOL]);
-    // ... and an mcp.disable entry of the same name
+    expect(plan({ tools: { deny: ["model_*"] } })).toEqual([
+      "read",
+      "write",
+      "edit",
+      "mcp__fs__read",
+      "mcp__fs__write",
+      "mcp__git__status",
+    ]);
+    expect(plan({ tools: { deny: ["*"] } })).toEqual([]);
+    // ... and both at once: allow keeps it, deny takes it back
+    expect(plan({ tools: { allow: ["read", "model_*"], deny: [MODEL_PROFILE_TOOL] } })).toEqual([
+      "read",
+    ]);
+  });
+
+  it("mcp.disable cannot remove model_profile: it names servers, not tools", () => {
     expect(plan({ tools: { allow: ["read"] }, mcp: { disable: [MODEL_PROFILE_TOOL] } })).toEqual([
       "read",
-      MODEL_PROFILE_TOOL,
     ]);
+    expect(plan({ mcp: { disable: [MODEL_PROFILE_TOOL] } })).toEqual(candidates);
   });
 
   it("deny drops its matches and keeps the order of the rest", () => {
@@ -664,9 +744,12 @@ describe("planTools: what stays active under a profile", () => {
   });
 
   it("allow, deny and mcp.disable compose", () => {
+    const lists = { allow: ["read", "mcp__*"], deny: ["mcp__git__*"] };
+    // rule 2: the allow list keeps model_profile only when it names it
+    expect(plan({ tools: lists, mcp: { disable: ["fs"] } })).toEqual(["read"]);
     expect(
       plan({
-        tools: { allow: ["read", "mcp__*"], deny: ["mcp__git__*"] },
+        tools: { ...lists, allow: [...lists.allow, MODEL_PROFILE_TOOL] },
         mcp: { disable: ["fs"] },
       }),
     ).toEqual(["read", MODEL_PROFILE_TOOL]);
@@ -854,6 +937,13 @@ describe("model_profile schema equals the TypeBox build", () => {
         "MCP server names: disable hides a server's tools; enable adds none.",
       ),
     ),
+    blocks: Type.Optional(
+      group(
+        "sections",
+        "messages",
+        "Prompt blocks to leave out: sections by tag name, messages by customType glob.",
+      ),
+    ),
     thinkingLevel: Type.Optional(
       enumOf(THINKING_LEVEL_VALUES, { description: "Thinking level while this model is active." }),
     ),
@@ -915,7 +1005,7 @@ describe("token ceiling of model_profile", () => {
   // request, so this text is a fixed per-request cost for every user. With
   // the codemode extension on, Pi appends one line to the description of a
   // tool that has an outputSchema — the basis of scripts/measure-tool-schema.mjs
-  // (plan section 10: 549 measured, ceiling 560). test/schemas.test.ts pins
+  // (plan section 10: 549 at a6efb06, 636 with `blocks`, ceiling 650). test/schemas.test.ts pins
   // the other two tools without that line.
   function declaredTokens(tool: {
     name: string;
@@ -932,10 +1022,10 @@ describe("token ceiling of model_profile", () => {
     return Math.ceil(JSON.stringify(declared).length / 3.5);
   }
 
-  it("stays within 560 declared tokens", () => {
+  it("stays within 650 declared tokens", () => {
     expect(
       declaredTokens(modelProfileTool(async () => ({ content: [], details: undefined }))),
-    ).toBeLessThanOrEqual(560);
+    ).toBeLessThanOrEqual(650);
   });
 });
 
@@ -950,3 +1040,121 @@ function diffPaths(a: unknown, b: unknown, path = "", out: string[] = []): strin
   }
   return out;
 }
+
+describe("blocks: what a profile leaves out of the model context (plan section 12)", () => {
+  // Pi's section format (dist/core/system-prompt.js, buildSystemPromptSections):
+  // every section but the preamble is `<name>\n…\n</name>`.
+  const block = (name: string, body: string) => `<${name}>\n${body}\n</${name}>`;
+  const tools = block("tools", "- read");
+  const docs = block("docs", "Pi documentation:\n- Main documentation: README.md");
+  const context = block(
+    "project_context",
+    'Project-specific instructions:\n<project_instructions path="AGENTS.md">\nL1\nL2\n</project_instructions>',
+  );
+  const custom = block("context_search_guidelines", "`context_search` searches.");
+  const addendum = block("addendum", "APPEND_SYSTEM text");
+  const prompt = ["You are pi.", tools, docs, context, custom, addendum].join("\n\n");
+
+  it("sections are hidden by name: a glob and the preamble are rejected, each with its reason", () => {
+    // Before, both were accepted and hid nothing: a section is found by its
+    // exact tag name, and the preamble has no tag.
+    const glob = 'profile.blocks.sections: sections are hidden by name, not by a glob: "*"';
+    expect(normalizeProfileFields({ blocks: { sections: ["docs", "*"] } })).toEqual({
+      error: glob,
+    });
+    expect(normalizeProfileFields({ blocks: { sections: ["do*"] } })).toEqual({
+      error: 'profile.blocks.sections: sections are hidden by name, not by a glob: "do*"',
+    });
+    expect(normalizeProfileFields({ blocks: { sections: ["preamble"] } })).toEqual({
+      error: 'profile.blocks.sections: "preamble" has no tag, so it cannot be hidden',
+    });
+    expect(normalizeProfileFields({ blocks: { sections: ["docs", " tools "] } })).toEqual({
+      fields: { blocks: { sections: ["docs", "tools"] } },
+    });
+    // a star is right in messages, the list that is matched by glob
+    expect(normalizeProfileFields({ blocks: { messages: ["*"] } })).toEqual({
+      fields: { blocks: { messages: ["*"] } },
+    });
+    // the tool and the command say it as any other bad field, and write nothing
+    expect(
+      validateProfileParams({
+        action: "put",
+        key: "test/cheap",
+        profile: { blocks: { sections: ["*"] } },
+      }),
+    ).toEqual({ error: glob });
+    // the stored file: an entry with either is dropped at the read, as any other
+    expect(
+      normalizeStoredProfile({ key: "test/cheap", blocks: { sections: ["*"] } }),
+    ).toBeUndefined();
+    expect(
+      normalizeStoredProfile({ key: "test/cheap", blocks: { sections: ["preamble"] } }),
+    ).toBeUndefined();
+  });
+
+  it("normalizes like the other groups, and drops what is empty", () => {
+    expect(
+      normalizeProfileFields({ blocks: { sections: [" docs "], messages: ["a*", "a*"] } }),
+    ).toEqual({ fields: { blocks: { sections: ["docs"], messages: ["a*"] } } });
+    expect(normalizeProfileFields({ blocks: { sections: [], messages: [] } })).toEqual({
+      fields: {},
+    });
+    expect(normalizeProfileFields({ blocks: {} })).toEqual({ fields: {} });
+    expect(normalizeProfileFields({ blocks: ["docs"] })).toEqual({
+      error: "profile.blocks must be an object",
+    });
+    expect(normalizeProfileFields({ blocks: { docs: [] } })).toEqual({
+      error: 'profile.blocks: unknown field "docs"',
+    });
+    expect(normalizeProfileFields({ blocks: { messages: [""] } })).toEqual({
+      error: "profile.blocks.messages must not hold an empty entry",
+    });
+    expect(
+      normalizeProfileFields({
+        blocks: { sections: Array.from({ length: MAX_PROFILE_LIST_ITEMS + 1 }, (_, i) => `s${i}`) },
+      }),
+    ).toEqual({ error: `profile.blocks.sections exceeds maxItems ${MAX_PROFILE_LIST_ITEMS}` });
+  });
+
+  it("round-trips through the sidecar, in the declared field order", () => {
+    const p = stored("zai/*", {
+      blocks: { sections: ["docs"], messages: ["context-engine-*"] },
+      thinkingLevel: "high",
+    });
+    const parsed = parseProfilesFile(serializeProfilesFile([p]));
+    expect(parsed.profiles).toEqual([p]);
+    expect(Object.keys(parsed.profiles[0] ?? {}).slice(4)).toEqual(["blocks", "thinkingLevel"]);
+    expect(summarizeProfile(p)).toBe(
+      "blocks.sections docs; blocks.messages context-engine-*; thinkingLevel high",
+    );
+  });
+
+  it("stripSectionBlocks removes the named blocks, across lines, and nothing else", () => {
+    const out = stripSectionBlocks(prompt, [
+      "docs",
+      "project_context",
+      "context_search_guidelines",
+    ]);
+    expect(out).toBe(["You are pi.", tools, addendum].join("\n\n"));
+  });
+
+  it("is byte-identical without a matching tag, and reads a name as literal", () => {
+    expect(stripSectionBlocks(prompt, [])).toBe(prompt);
+    expect(stripSectionBlocks(prompt, ["read"])).toBe(prompt); // content, not a tag
+    expect(stripSectionBlocks(prompt, [".*", "tools>]"])).toBe(prompt);
+  });
+
+  it("withoutMessages drops the custom messages whose customType matches", () => {
+    const messages = [
+      { role: "user", content: "hi" },
+      { role: "custom", customType: "context-engine-bootstrap", content: "b" },
+      { role: "custom", customType: "pi-posh-git-note", content: "n" },
+      { role: "custom", customType: "harness-x", content: "h" },
+    ];
+    const kept = withoutMessages(messages, ["context-engine-*", "pi-posh-git-note"]);
+    expect(kept.map((m) => m.content)).toEqual(["hi", "h"]);
+    expect(messages).toHaveLength(4); // the input is not modified
+    expect(withoutMessages(messages, [])).toEqual(messages);
+    expect(withoutMessages(messages, undefined)).toEqual(messages);
+  });
+});

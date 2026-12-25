@@ -4,6 +4,8 @@
 //   /harness list [-f] [--kind] [--scope] [--audience]
 //                                         read items: compact rows, -f = full text
 //   /harness profiles                   model profiles + the one in effect
+//     profiles put <key> <json>         store the profile of a key (human form)
+//     profiles delete <key>             delete the profile of a key
 //   /harness export [path]               layered export (or full snapshot to path)
 //   /harness import [--prune] [path]     layered import (or single file from path)
 //   /harness move <id> <global|project>  move an item between durable layers
@@ -81,7 +83,7 @@ import { defaultLayerPaths } from "./durable.js";
 import { runHarnessCheck } from "./checks.js";
 import { handleSetup, PRESET_COMPLETIONS } from "./setup.js";
 import { buildIssuePrompt, crossPackageCandidates, crossPackageRefs } from "./issues.js";
-import { renderProfilesReport } from "./profile-runtime.js";
+import { executeModelProfile, renderProfilesReport } from "./profile-runtime.js";
 
 /** One row of the /harness subcommand menu (label = name, value = name). */
 interface CompletionEntry {
@@ -111,7 +113,8 @@ const SUBCOMMANDS: CompletionEntry[] = [
   { name: "prune", description: "Decay & prune inactive items (--decay <days>)" },
   {
     name: "profiles",
-    description: "List model profiles and the one in effect for the active model (read-only)",
+    description:
+      "List model profiles and the one in effect; put <key> <json> / delete <key> writes one",
   },
   { name: "keep", description: "Bump item importance (+0.1)" },
   { name: "drop", description: "Lower item importance (−0.1)" },
@@ -403,6 +406,13 @@ export async function runHarnessCommand(
   const parts = args.trim().split(/\s+/).filter(Boolean);
   const sub = (parts[0] ?? "status").toLowerCase();
   const rest = parts.slice(1);
+  // The write forms of `profiles` take a key and raw JSON, which the token
+  // split would cut: they are routed before the grammar gate.
+  const verb = rest[0]?.toLowerCase();
+  if (sub === "profiles" && (verb === "put" || verb === "delete")) {
+    await handleProfileWrite(pi, ctx, verb, args);
+    return;
+  }
   // Grammar gate before dispatch: reject unknown flags and extra positionals
   // for every subcommand that declares a grammar (see ARG_SPECS). Without it,
   // `prune --decya 30` silently pruned with no decay and `push-mem --knd
@@ -1543,14 +1553,70 @@ function handleLessons(ctx: ExtensionCommandContext): void {
 }
 
 /** `/harness profiles` — every model profile, the one in effect for the
- *  active model, and what it removes right now. Read-only: a profile changes
- *  through the model_profile tool. */
+ *  active model, and what it removes right now. Read-only: the write forms
+ *  are `put <key> <json>` and `delete <key>` (handleProfileWrite). */
 async function handleProfiles(ctx: ExtensionCommandContext): Promise<void> {
   try {
     ctx.ui.notify(await renderProfilesReport(), "info");
   } catch (err) {
     ctx.ui.notify(`/harness profiles: ${(err as Error).message}`, "error");
   }
+}
+
+const PROFILE_WRITE_USAGE =
+  "Usage: /harness profiles put <key> <json>, /harness profiles delete <key>; /harness profiles lists.";
+
+/** The tool params of a write form, read from the raw argument text (the
+ *  token split would cut a JSON with spaces). The tool's validator does the
+ *  rest: key, fields, lengths. */
+function profileWriteParams(
+  verb: "put" | "delete",
+  args: string,
+): { params: Record<string, unknown> } | { error: string } {
+  const m = /^profiles\s+(?:put|delete)\s+(\S+)\s*([\s\S]*)$/i.exec(args.trim());
+  if (!m) return { error: `put and delete take a key. ${PROFILE_WRITE_USAGE}` };
+  const [, key = "", tail = ""] = m;
+  if (verb === "delete") {
+    return tail === ""
+      ? { params: { action: "delete", key } }
+      : { error: `delete takes a key only. ${PROFILE_WRITE_USAGE}` };
+  }
+  if (tail === "") return { error: `put takes a profile as JSON. ${PROFILE_WRITE_USAGE}` };
+  try {
+    return { params: { action: "put", key, profile: JSON.parse(tail) } };
+  } catch (err) {
+    return { error: `the profile is not JSON: ${(err as Error).message}` };
+  }
+}
+
+/** `/harness profiles put <key> <json>` and `/harness profiles delete <key>`:
+ *  the human form of the tool's write path (plan section 12, rule 2). A model
+ *  without the tool, or one whose profile hides it, cannot write a profile;
+ *  the owner can. The call goes through `executeModelProfile`, so the
+ *  validator, the write, the source stamp ("tool") and the answer are the
+ *  tool's. */
+async function handleProfileWrite(
+  pi: ExtensionAPI,
+  ctx: ExtensionCommandContext,
+  verb: "put" | "delete",
+  args: string,
+): Promise<void> {
+  const parsed = profileWriteParams(verb, args);
+  if ("error" in parsed) {
+    ctx.ui.notify(`/harness profiles: ${parsed.error}`, "error");
+    return;
+  }
+  const result = await executeModelProfile(parsed.params, pi);
+  // The tool's answer without its name: the human typed a command.
+  const body = result.content
+    .map((c) => (c.type === "text" ? c.text : ""))
+    .join("\n")
+    .replace(/^model_profile: /, "");
+  if (result.details?.result.error !== undefined) {
+    ctx.ui.notify(`/harness profiles: ${body}`, "error");
+    return;
+  }
+  ctx.ui.notify(body, "info");
 }
 
 async function handleStatus(ctx: ExtensionCommandContext): Promise<void> {

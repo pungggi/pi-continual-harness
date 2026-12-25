@@ -11,17 +11,19 @@
 // restores exactly that: the candidates are ALWAYS the active tools plus the
 // recorded removals, and the entry is rewritten whenever the removals change.
 //
-// WHY NOTHING HAPPENS WITHOUT A PROFILE. With no profile in the sidecar and
-// nothing recorded in the session, every function here returns before it
-// touches pi: a session that never used profiles pays no call and gets no
-// entry.
+// WHY ALMOST NOTHING HAPPENS WITHOUT A PROFILE. With no profile in the
+// sidecar and nothing recorded in the session, the only change there can be
+// is `model_profile` leaving the active tools: the tool is active only under
+// a matching profile (plan section 12, rule 1). Where it is not active, every
+// function here returns before it touches pi: a session that never used
+// profiles pays no call and gets no entry.
 
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { AgentToolResult, ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { THINKING_LEVEL_VALUES } from "./schemas.js";
+import { MODEL_PROFILE_TOOL, THINKING_LEVEL_VALUES } from "./schemas.js";
 import {
   ineffectiveEntries,
   parseProfilesFile,
@@ -116,6 +118,12 @@ export function currentModelKey(): string | undefined {
   return currentModel;
 }
 
+/** The profile in effect for the run's model: the one `applyProfileToRun`
+ *  resolved at agent start, the model the prompt half was built for. */
+export function effectiveProfile(): ModelProfile | undefined {
+  return resolveProfile(profiles, currentModel);
+}
+
 /** A copy of what the active profile takes away right now. */
 export function getAppliedRemovals(): AppliedRemovals {
   return {
@@ -128,8 +136,15 @@ function modelKeyOf(model: ModelLike | undefined): string | undefined {
   return model ? `${model.provider}/${model.id}` : undefined;
 }
 
-function isEmpty(state: AppliedRemovals): boolean {
-  return state.removedTools.length === 0 && state.thinking === undefined;
+/** True when nothing can change for a model without a profile: no level is
+ *  installed, nothing is recorded but `model_profile`, and `model_profile` is
+ *  not among `tools`, so it cannot leave either. */
+function gatedAlready(tools: readonly string[]): boolean {
+  return (
+    applied.thinking === undefined &&
+    applied.removedTools.every((name) => name === MODEL_PROFILE_TOOL) &&
+    !tools.includes(MODEL_PROFILE_TOOL)
+  );
 }
 
 // ---- sidecar I/O -------------------------------------------------------------
@@ -200,14 +215,32 @@ function serialized<T>(run: () => Promise<T>): Promise<T> {
   return result;
 }
 
+/** A put or a delete over an unusable sidecar (see `loadProblem`). The
+ *  write would rebuild the file from what could be read, and every profile
+ *  the read lost would be gone with it. The message names the problem. */
+export class ProfilesFileUnusableError extends Error {
+  constructor(readonly problem: string) {
+    super(`the profile file could not be read, nothing changed: ${problem} Fix the file first.`);
+    this.name = "ProfilesFileUnusableError";
+  }
+}
+
+/** Refuse a write while the sidecar is unusable: nothing is written until
+ *  the file is fixed. */
+function refuseWhenUnusable(): void {
+  if (loadProblem !== undefined) throw new ProfilesFileUnusableError(loadProblem);
+}
+
 /** Store (replace) the profile of `key`. The memory follows only after the
- *  file holds it, so a failed write leaves both unchanged. */
+ *  file holds it, so a failed write leaves both unchanged. Refuses with
+ *  `ProfilesFileUnusableError` while the sidecar is unusable. */
 export async function putProfile(
   key: string,
   fields: ProfileFields,
   now = Date.now(),
 ): Promise<ModelProfile> {
   await ensureLoaded();
+  refuseWhenUnusable();
   return serialized(async () => {
     const index = profiles.findIndex((p) => p.key === key);
     const next: ModelProfile = {
@@ -226,9 +259,11 @@ export async function putProfile(
   });
 }
 
-/** Remove the profile of `key`. False when there is none (nothing is written). */
+/** Remove the profile of `key`. False when there is none (nothing is written).
+ *  Refuses with `ProfilesFileUnusableError` while the sidecar is unusable. */
 export async function deleteProfile(key: string): Promise<boolean> {
   await ensureLoaded();
+  refuseWhenUnusable();
   return serialized(async () => {
     const list = profiles.filter((p) => p.key !== key);
     if (list.length === profiles.length) return false;
@@ -299,7 +334,8 @@ export interface ProfileTransition {
  * `current` and the `active` tools. Restore first, then apply: the candidates
  * are the active tools plus exactly the recorded removals, and `planTools`
  * keeps what the profile leaves. A model without a profile gets every
- * recorded tool back.
+ * recorded tool back but `model_profile`, which is active only under a
+ * matching profile.
  *
  * Thinking level: a profile that names one installs it and records the level
  * to return to. While the level of the profile before it is still active,
@@ -374,7 +410,9 @@ function softly(notify: (message: string) => void, run: () => void): void {
 }
 
 /** Apply the profile of `model` through `pi.setActiveTools` (session_start
- *  and model_select). A model without a profile gets the recorded tools back. */
+ *  and model_select). A model without a profile gets the recorded tools back
+ *  and loses `model_profile`; one with a profile gets what the profile
+ *  leaves, `model_profile` included or not (plan section 12). */
 async function syncThroughPi(
   pi: ExtensionAPI,
   model: ModelLike | undefined,
@@ -383,10 +421,11 @@ async function syncThroughPi(
   await ensureLoaded();
   currentModel = modelKeyOf(model);
   const profile = resolveProfile(profiles, currentModel);
-  if (profile === undefined && isEmpty(applied)) return;
-  softly(notify, () =>
-    commit(pi, pi.getActiveTools(), profile, (names) => pi.setActiveTools(names)),
-  );
+  softly(notify, () => {
+    const active = pi.getActiveTools();
+    if (profile === undefined && gatedAlready(active)) return;
+    commit(pi, active, profile, (names) => pi.setActiveTools(names));
+  });
 }
 
 /** session_start (plan section 6, with the manager's refinement): load the
@@ -420,9 +459,10 @@ export async function onModelSelect(
 /**
  * before_agent_start (inside the existing handler in inject.ts): the prompt
  * half of the profile, plus the tool re-filter. The re-filter is what makes a
- * put, a delete and a tool registered mid-run take effect at the next run.
+ * put, a delete and a tool registered mid-run take effect at the next run. The
+ * field `blocks` is applied at the next request, also inside a running run.
  * Pi hands a fresh copy of the options per run, so nothing accumulates.
- * Without a profile nothing is touched.
+ * Without a profile only `model_profile` can leave the run's tools.
  */
 export function applyProfileToRun<O extends PromptOptionsLike>(
   pi: ExtensionAPI,
@@ -433,12 +473,12 @@ export function applyProfileToRun<O extends PromptOptionsLike>(
   currentModel = modelKeyOf(model);
   const profile = resolveProfile(profiles, currentModel);
   patchPromptOptions(options, profile);
-  if (profile === undefined && isEmpty(applied)) return;
-  softly(notify, () =>
+  softly(notify, () => {
+    if (profile === undefined && gatedAlready(options.selectedTools)) return;
     commit(pi, options.selectedTools, profile, (names) => {
       options.selectedTools = names;
-    }),
-  );
+    });
+  });
 }
 
 // ---- the model_profile tool -------------------------------------------------
@@ -510,7 +550,7 @@ export async function executeModelProfile(
       case "put": {
         const stored = await putProfile(request.key, request.fields);
         const notes = notesFor(stored);
-        const lead = `Stored the profile of "${stored.key}". It applies at the next run or model switch.`;
+        const lead = `Stored the profile of "${stored.key}". It applies at the next run or model switch; blocks applies already at the next request.`;
         return toolResult(
           { profile: stored },
           [lead, line(stored), ...notes.map((n) => `No effect: ${n}`)].join("\n"),
@@ -522,7 +562,7 @@ export async function executeModelProfile(
         return deleted
           ? toolResult(
               { key: request.key, deleted: true },
-              `Deleted the profile of "${request.key}". It applies at the next run or model switch.`,
+              `Deleted the profile of "${request.key}". It applies at the next run or model switch; blocks applies already at the next request.`,
             )
           : toolResult(
               { key: request.key, deleted: false },
@@ -531,11 +571,13 @@ export async function executeModelProfile(
       }
     }
   } catch (err) {
-    const message = (err as Error).message;
-    return toolResult(
-      { error: message },
-      `model_profile: the profile file could not be written, nothing changed: ${message}`,
-    );
+    // A refused write over an unusable sidecar carries its own text: the
+    // file is the problem, not the write.
+    const message =
+      err instanceof ProfilesFileUnusableError
+        ? err.message
+        : `the profile file could not be written, nothing changed: ${(err as Error).message}`;
+    return toolResult({ error: message }, `model_profile: ${message}`);
   }
 }
 
@@ -559,7 +601,7 @@ export async function renderProfilesReport(): Promise<string> {
   );
   if (loadProblem) lines.push(`Warning: ${profilesPath} ${loadProblem}`);
   lines.push(
-    "Change a profile with the model_profile tool; it applies at the next run or model switch.",
+    "Change a profile with the model_profile tool or /harness profiles put|delete; it applies at the next run or model switch, blocks already at the next request.",
   );
   return lines.join("\n");
 }

@@ -21,7 +21,7 @@ import { registerInjection, renderHarnessBlock } from "../src/inject.js";
 import { registerTools } from "../src/tools.js";
 import { applyDeltas, getState, reconstruct, setActiveModelKey } from "../src/store.js";
 import { loadConfig, resetConfigCache } from "../src/config.js";
-import { primeDefaultConfig } from "./helpers.js";
+import { primeDefaultConfig, START_OPTIONS } from "./helpers.js";
 
 type Handler = (event?: unknown, ctx?: unknown) => unknown | Promise<unknown>;
 
@@ -159,7 +159,13 @@ describe("before_agent_start bridge + context_with_system render — adopt + cac
     ctx: { model: { provider: string; id: string; api?: string } },
   ): Promise<string | undefined> {
     await handlers.get("before_agent_start")!(
-      { type: "before_agent_start", messageType: "user", systemPrompt: "BASE", prompt: "hi" },
+      {
+        type: "before_agent_start",
+        messageType: "user",
+        systemPrompt: "BASE",
+        prompt: "hi",
+        systemPromptOptions: START_OPTIONS,
+      },
       ctx,
     );
     const ret = (await handlers.get("context_with_system")!(
@@ -262,6 +268,7 @@ describe("before_agent_start bridge + context_with_system render — adopt + cac
         type: "before_agent_start",
         messageType: "custom",
         systemPrompt: "BASE",
+        systemPromptOptions: START_OPTIONS,
         message: {
           role: "custom",
           customType: "pi-schedule/task",
@@ -316,7 +323,13 @@ describe("virtual-model binding policy (pi ≥ 0.99)", () => {
     registerInjection(pi);
     const ctx = { ...virtualCtx, sessionManager: { getBranch: () => branchWithResponse } };
     await handlers.get("before_agent_start")!(
-      { type: "before_agent_start", messageType: "user", systemPrompt: "BASE", prompt: "hi" },
+      {
+        type: "before_agent_start",
+        messageType: "user",
+        systemPrompt: "BASE",
+        prompt: "hi",
+        systemPromptOptions: START_OPTIONS,
+      },
       ctx,
     );
     const ret = (await handlers.get("context_with_system")!(
@@ -353,7 +366,13 @@ describe("virtual-model binding policy (pi ≥ 0.99)", () => {
       registerInjection(pi);
       const ctx = { ...virtualCtx, sessionManager: { getBranch: () => branchWithResponse } };
       await handlers.get("before_agent_start")!(
-        { type: "before_agent_start", messageType: "user", systemPrompt: "BASE", prompt: "hi" },
+        {
+          type: "before_agent_start",
+          messageType: "user",
+          systemPrompt: "BASE",
+          prompt: "hi",
+          systemPromptOptions: START_OPTIONS,
+        },
         ctx,
       );
       const ret = (await handlers.get("context_with_system")!(
@@ -382,7 +401,13 @@ describe("virtual-model binding policy (pi ≥ 0.99)", () => {
       registerInjection(pi);
       const ctx = { ...virtualCtx, sessionManager: { getBranch: () => [] } };
       const ret = (await handlers.get("before_agent_start")!(
-        { type: "before_agent_start", messageType: "user", systemPrompt: "BASE", prompt: "hi" },
+        {
+          type: "before_agent_start",
+          messageType: "user",
+          systemPrompt: "BASE",
+          prompt: "hi",
+          systemPromptOptions: START_OPTIONS,
+        },
         ctx,
       )) as { systemPrompt?: string };
       expect(ret?.systemPrompt).toBeUndefined();

@@ -49,8 +49,9 @@ export const MAX_CHECK_CHARS = 500;
 // hosts too. The constants sit in THIS module, not in profiles.ts, so the thin
 // entry's startup graph grows by data only.
 
-/** Name of the profile tool. A profile never removes it from the active tools
- *  (profiles.ts planTools): it is the only write surface for profiles. */
+/** Name of the profile tool. It is active only under a matching profile, and
+ *  that profile may remove it with `tools.allow` or `tools.deny`
+ *  (profiles.ts planTools, plan section 12). */
 export const MODEL_PROFILE_TOOL = "model_profile";
 /** Max length of a profile key: an exact "provider/id" or a glob. */
 export const MAX_PROFILE_KEY_CHARS = 200;
@@ -342,6 +343,11 @@ const ProfileShape = {
       type: "object",
       properties: { enable: ProfileGlobList, disable: ProfileGlobList },
       description: "MCP server names: disable hides a server's tools; enable adds none.",
+    },
+    blocks: {
+      type: "object",
+      properties: { sections: ProfileGlobList, messages: ProfileGlobList },
+      description: "Prompt blocks to leave out: sections by tag name, messages by customType glob.",
     },
     thinkingLevel: stringEnum(THINKING_LEVEL_VALUES, {
       description: "Thinking level while this model is active.",

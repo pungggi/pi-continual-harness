@@ -19,6 +19,7 @@ decided and researched. Section 11 lists what is not built yet.
 5. **No `tools.hidden` field.** Pi discards it (section 7).
 6. **`model_profile` stays active under every profile.** It is the only write
    surface, so an allow list without it would lock the model out.
+   Superseded 2026-12-25 by section 12.1: two rules, and a human write form.
 
 ## 1. Goal
 
@@ -39,6 +40,7 @@ Every field is optional.
 | `skills` | `{ show, hide }`, globs on skill names | 20 × 200 each |
 | `tools` | `{ allow, deny }`, globs on tool names | 20 × 200 each |
 | `mcp` | `{ enable, disable }`, server names | 20 × 200 each |
+| `blocks` | `{ sections, messages }`, section tag names and `customType` globs | 20 × 200 each |
 | `thinkingLevel` | `off` … `max` (7 values) | |
 
 - **Stored with the fields:** `key`, `source` (`"tool"`, stamped server-side),
@@ -82,7 +84,7 @@ depends on file order (`outranks`, `resolveProfile` in `src/profiles.ts`).
 | `session_start` (lifecycle.ts) | load sidecar, read the last `harness-profile` session entry, apply for `ctx.model` |
 | `model_select` (entry.ts) | apply for `event.model`, or restore |
 | `before_agent_start` (the existing handler in inject.ts) | prompt half, plus the tool re-filter. No second handler |
-| `model_profile` put or delete | takes effect at the next run |
+| `model_profile` put or delete | takes effect at the next run (`blocks`: at the next request, also inside a running run) |
 
 - **Tools:** candidates = active tools plus the ones the profile removed. The
   plan keeps `model_profile`, then applies `allow`, `deny`, `mcp.disable`.
@@ -164,6 +166,8 @@ included). The brief quotes 781 and 169 for the two tools. This script printed
 | `model_profile` | 0 | 549 | **560** |
 | Total | 885 | 1434 | |
 
+With `blocks` (section 12): `model_profile` 636, ceiling **650**.
+
 - **Where it goes:** description 66, field descriptions 126, JSON structure 342.
 - **The declared caps cost 60 tokens** (541 with both caps, 481 with bare
   lists, measured). They stay, as in `harness_mutate`: a declared cap is a
@@ -208,3 +212,104 @@ Open:
    2026-12-24 with a scratch script and the method of section 10: 545 tokens
    with one description per list, 591 with the group text repeated, against
    549 for the nested shape.
+
+## 12. `blocks`: prompt blocks a profile leaves out
+
+Status: **built: application, runtime tests (12), the two profile-tool rules,
+the human write form** (branch `work/profile-blocks-4`, 2026-12-25).
+
+- **`blocks.sections`**: tag names of system prompt sections to hide
+  (`project_context`, `addendum`, `docs`, a custom section).
+- **`blocks.messages`**: globs on `customType` of custom messages to hide
+  (`context-engine-bootstrap`).
+- **Rules**: both lists follow the rule of every list (20 entries, 200
+  characters). An empty list is dropped.
+- **Helpers** (`src/profiles.ts`): `stripSectionBlocks(text, names)` and
+  `withoutMessages(messages, patterns)`.
+- **Cost**: `model_profile` 636 tokens (549 at a6efb06), total 1521. Ceiling
+  raised from 560 to **650**.
+
+**Facts in Pi 1.11.0** (verified 2026-12-25):
+
+- **Sections**: `preamble` (untagged), `tools`, `rules`, `docs`, `addendum`,
+  `project_context`, `skills`, `model`, `cwd`, then the custom ones. Each is
+  wrapped in a tag of its name (`dist/core/system-prompt.js`, L73).
+- **A returned `systemPrompt` forces the prompt** (`extensions/runner.js`,
+  L1164). Structured edits of a LATER handler no longer reach the model.
+- **Order is per extension, then per registration.** `pi.on` appends to the
+  list of its own extension (`extensions/loader.js`, L226). The runner walks
+  the extensions in load order (`runner.js`, L88 and L1145). A handler
+  registered at `session_start` runs after the earlier handlers of the SAME
+  extension, and before every handler of an extension loaded later.
+- **`context`**: a handler may return a changed list (`runner.js`, L1027). A
+  custom message carries `customType`.
+
+**pi-context-engine** (package 13, the harness is 8): its `before_agent_start`
+(`extension.js`, L886) adds the section
+`context_search_guidelines` (`guidance.js`, L25 and L44) and a message with
+`customType` `context-engine-bootstrap` (`bootstrap-reinject.js`, L15). Its
+`context` handler (`extension.js`, L938; `bootstrap-reinject.js`, L81) adds
+that message again.
+
+**Consequence.** A harness handler registered at `session_start` runs BEFORE
+the context-engine handlers. Its forced prompt then drops every structured
+addition of that extension, named in the profile or not. A harness `context`
+handler runs before the re-injection.
+
+**Proposal (needs a decision).** Apply both halves in `context_with_system`,
+the hook the harness already owns. It runs after every `context` handler.
+pi-context-engine registers none. Check first: the shape of the leading
+system message there (`content` or `sections`).
+
+**Decision and build (2026-12-25).** Both halves are applied in
+`context_with_system` (`src/inject.ts`, `handleContextWithSystem`; helper
+`withoutSections` in `src/profiles.ts`).
+
+- **Event shape in Pi 1.11.0 and 1.6.0**: `event.messages` is the full
+  transcript. The leading system message carries the prompt structured:
+  `content` is empty and `sections` maps each name to `<name>…</name>`
+  (`system-prompt.js`, L133). A later system message patches sections by name.
+- **Sections**: a blocked name is a key dropped from every system message, so a
+  later patch cannot add it back. Flat text is cut with `stripSectionBlocks`.
+  `preamble` has no tag and is never a block.
+- **Cost**: one cache miss when a block starts or stops applying (the prompt
+  prefix changes once). A steady block costs nothing.
+- **Limit**: a forced `systemPrompt` (another extension) replaces the prompt
+  after this hook. Sections are then not cut.
+
+Runtime tests: test/profile-blocks.test.ts. README: "Model profiles".
+
+### 12.1 `model_profile` under a profile: two rules (2026-12-25, built)
+
+Decision 6 of section 0 is superseded. The tool's declaration costs 636
+tokens on every request of every user (section 10).
+
+- **Rule 1**: `model_profile` is active only under a matching profile.
+  `planTools(undefined)` leaves it out.
+- **Rule 2**: the `tools.allow` and `tools.deny` of a profile may remove
+  `model_profile`. Both lists treat it like any other tool. `mcp.disable`
+  cannot remove it: it names servers.
+- **The human surfaces stay.** The sidecar file is untouched by any profile.
+  `/harness profiles` lists. `/harness profiles put <key> <json>` and
+  `/harness profiles delete <key>` write. Both go through
+  `executeModelProfile`: same validator, same write, source `tool`, so
+  older harness versions keep reading the profiles.
+
+Limits:
+
+- **The tool is present only with a matching profile.** A model without one
+  cannot write its first profile. The owner writes it with the command.
+- **A profile can hide the tool.** An `allow` list without it, or a `deny`
+  list with it, removes the tool. The model then depends on the owner.
+- **The human surfaces stay**: the sidecar file and `/harness profiles`.
+- **Every session without a matching profile gets one `setActiveTools` call
+  and one `harness-profile` entry** (`removedTools: ["model_profile"]`).
+  A resumed session reads the entry and stays quiet. So does a run while
+  nothing changed.
+
+Cache cost: a tool that leaves or returns changes the tools block of the
+prompt, so the cache is written again from that block on. That is once per
+transition and nothing in steady state.
+
+Not verified: the counts of calls and entries were checked with a fake pi in
+the unit tests, not in a live pi session.

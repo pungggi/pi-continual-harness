@@ -23,7 +23,7 @@ import { registerInjection, renderHarnessBlock, resetInjectionStats } from "../s
 import { loadConfig, resetConfigCache } from "../src/config.js";
 import { reconstruct, setActiveModelKey, STATE_ENTRY } from "../src/store.js";
 import type { HarnessItem } from "../src/types.js";
-import { makeFakePi } from "./helpers.js";
+import { makeFakePi, START_OPTIONS } from "./helpers.js";
 
 /** The four models of the acceptance criterion. `tag` keeps each own item's
  *  content and id unambiguous — one model key is a PREFIX of another
@@ -100,7 +100,13 @@ async function renderThroughHandlers(
   const ctx = { ...f.ctx(), model };
   await f.fire(
     "before_agent_start",
-    { type: "before_agent_start", messageType: "user", systemPrompt: "BASE", prompt: "hi" },
+    {
+      type: "before_agent_start",
+      messageType: "user",
+      systemPrompt: "BASE",
+      prompt: "hi",
+      systemPromptOptions: START_OPTIONS,
+    },
     ctx,
   );
   const [ret] = (await f.fire(
@@ -194,7 +200,13 @@ describe("cross-model injection — shared items (issue #51)", () => {
     const ctx = { ...f.ctx(), model: modelCtx(m.key) };
     await f.fire(
       "before_agent_start",
-      { type: "before_agent_start", messageType: "user", systemPrompt: "BASE", prompt: "hi" },
+      {
+        type: "before_agent_start",
+        messageType: "user",
+        systemPrompt: "BASE",
+        prompt: "hi",
+        systemPromptOptions: START_OPTIONS,
+      },
       ctx,
     );
     const base = [{ type: "text", text: "BASE" }];
