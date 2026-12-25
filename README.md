@@ -668,7 +668,10 @@ The other actions are `list`, `get` and `delete`.
 - **`blocks`** (`sections`, `messages`): prompt sections to leave out, named by
   their tag (`project_context`, `addendum`, `docs`, or a custom section), and
   custom-message types to leave out of the context (`context-engine-bootstrap`).
-  `preamble` and `*` are rejected as section names.
+  `preamble` and `*` are rejected as section names. A blocked section is
+  replaced by a stub in the prompt options and cut again from each request:
+  pi rebuilds a section the options still build and sends it back as an update
+  (cutting the request alone hid nothing in 0.29.0).
 - **`model_profile` is active only under a matching profile.** A model
   without a profile does not get the tool, and a profile's `tools.allow` and
   `tools.deny` may remove it like any other tool. Why: a profile owns its tool

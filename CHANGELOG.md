@@ -8,6 +8,19 @@ Releases are tag-driven (`vX.Y.Z`) and published by GitHub Actions via npm
 Trusted Publishing. This file begins at 0.7.0; earlier releases are recorded in
 the git tags (`git tag -l`) and the [GitHub release history](https://github.com/pungggi/pi-continual-harness/releases).
 
+## [Unreleased]
+
+### Fixed
+
+- **`blocks.sections` hides its sections.** In 0.29.0 the sections were cut
+  from the request only. Pi diffs the sections of the transcript against the
+  ones the prompt options build and sends every difference back as an update
+  system message, so a section the options still built came back into the same
+  request (measured live: 8,225 tokens with `blocks`, 8,345 without). The
+  options now build every blocked section as a stub, and the request is still
+  cut. A blocked `addendum` keeps the profile's own rules and drops
+  APPEND_SYSTEM.md.
+
 ## [0.29.0] — 2026-12-25
 
 ### Changed

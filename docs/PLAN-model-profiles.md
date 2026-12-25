@@ -226,6 +226,21 @@ the human write form** (branch `work/profile-blocks-4`, 2026-12-25).
   characters). An empty list is dropped.
 - **Helpers** (`src/profiles.ts`): `stripSectionBlocks(text, names)` and
   `withoutMessages(messages, patterns)`.
+- **Rule for `blocks.sections` (hotfix after 0.29.0, 2026-12-25)**: sections
+  are blocked at the structured options and cleaned again in the hook.
+  `patchPromptOptions` (`before_agent_start`) sets every blocked name in
+  `systemPromptOptions.sections` to one space: a truthy custom section
+  replaces the core section of that name (`buildSystemPromptSections`). A
+  blocked `addendum` is the append text: it keeps only the profile's own rules
+  (`appendSystem`) and drops APPEND_SYSTEM.md. `context_with_system` still
+  cuts the names from the request: it cleans what earlier turns recorded.
+- **Cause of the 0.29.0 defect**: 0.29.0 cut the sections in the hook only.
+  After the context hooks, pi diffs the sections of the transcript against the
+  ones the options build and sends each difference as an update system message
+  (`dist/core/agent-session.js`, `prepareNextTurnWithContext` →
+  `_preparePromptAndToolLoadout`). Every section the hook had cut came back
+  into the same request. Measured live (Qwen, first request): 8,225 tokens
+  with `blocks`, 8,345 without.
 - **Cost**: `model_profile` 636 tokens (549 at a6efb06), total 1521. Ceiling
   raised from 560 to **650**.
 
