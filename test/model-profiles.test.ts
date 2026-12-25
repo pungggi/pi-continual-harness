@@ -1055,6 +1055,43 @@ describe("blocks: what a profile leaves out of the model context (plan section 1
   const addendum = block("addendum", "APPEND_SYSTEM text");
   const prompt = ["You are pi.", tools, docs, context, custom, addendum].join("\n\n");
 
+  it("sections are hidden by name: a glob and the preamble are rejected, each with its reason", () => {
+    // Before, both were accepted and hid nothing: a section is found by its
+    // exact tag name, and the preamble has no tag.
+    const glob = 'profile.blocks.sections: sections are hidden by name, not by a glob: "*"';
+    expect(normalizeProfileFields({ blocks: { sections: ["docs", "*"] } })).toEqual({
+      error: glob,
+    });
+    expect(normalizeProfileFields({ blocks: { sections: ["do*"] } })).toEqual({
+      error: 'profile.blocks.sections: sections are hidden by name, not by a glob: "do*"',
+    });
+    expect(normalizeProfileFields({ blocks: { sections: ["preamble"] } })).toEqual({
+      error: 'profile.blocks.sections: "preamble" has no tag, so it cannot be hidden',
+    });
+    expect(normalizeProfileFields({ blocks: { sections: ["docs", " tools "] } })).toEqual({
+      fields: { blocks: { sections: ["docs", "tools"] } },
+    });
+    // a star is right in messages, the list that is matched by glob
+    expect(normalizeProfileFields({ blocks: { messages: ["*"] } })).toEqual({
+      fields: { blocks: { messages: ["*"] } },
+    });
+    // the tool and the command say it as any other bad field, and write nothing
+    expect(
+      validateProfileParams({
+        action: "put",
+        key: "test/cheap",
+        profile: { blocks: { sections: ["*"] } },
+      }),
+    ).toEqual({ error: glob });
+    // the stored file: an entry with either is dropped at the read, as any other
+    expect(
+      normalizeStoredProfile({ key: "test/cheap", blocks: { sections: ["*"] } }),
+    ).toBeUndefined();
+    expect(
+      normalizeStoredProfile({ key: "test/cheap", blocks: { sections: ["preamble"] } }),
+    ).toBeUndefined();
+  });
+
   it("normalizes like the other groups, and drops what is empty", () => {
     expect(
       normalizeProfileFields({ blocks: { sections: [" docs "], messages: ["a*", "a*"] } }),

@@ -267,10 +267,22 @@ describe("blocks.sections: what the request keeps", () => {
     });
   });
 
-  it("never cuts the preamble: it has no tag", async () => {
-    const { request } = await session([stored({ blocks: { sections: ["preamble"] } })]);
-    const ret = await request([system(), USER]);
-    expect(ret?.messages?.[0]).toEqual(system());
+  it("never cuts the preamble: it has no tag, so no profile can name it", async () => {
+    // Validation refuses "preamble" (model-profiles.test.ts). A stored entry
+    // that has it anyway, from a hand edit, is dropped at the read with the
+    // warning, and nothing is cut.
+    const { request, notifications } = await session([
+      stored({ blocks: { sections: ["preamble"] } }),
+    ]);
+    expect(notifications).toEqual([
+      {
+        level: "warning",
+        msg: expect.stringContaining(
+          "1 invalid profile(s) dropped. No profile applies until the file is fixed.",
+        ),
+      },
+    ]);
+    expect(await request([system(), USER])).toBeUndefined();
   });
 });
 

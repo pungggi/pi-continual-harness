@@ -279,6 +279,22 @@ export function normalizeProfileFields(
       if (v === undefined) continue;
       const r = readList(v, `profile.${name}.${list}`);
       if ("error" in r) return r;
+      // `blocks.sections` hides sections by their exact tag name: a glob has
+      // no effect there, and the preamble has no tag at all. Both would be
+      // accepted and hide nothing, so they are refused here, with the reason.
+      if (name === "blocks" && list === "sections") {
+        const glob = r.list.find((entry) => entry.includes("*"));
+        if (glob !== undefined) {
+          return {
+            error: `profile.blocks.sections: sections are hidden by name, not by a glob: "${glob}"`,
+          };
+        }
+        if (r.list.includes("preamble")) {
+          return {
+            error: 'profile.blocks.sections: "preamble" has no tag, so it cannot be hidden',
+          };
+        }
+      }
       if (r.list.length > 0) out[list] = r.list;
     }
     if (Object.keys(out).length > 0) fields[name as "skills" | "tools" | "mcp" | "blocks"] = out;
