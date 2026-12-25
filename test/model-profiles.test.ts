@@ -14,7 +14,7 @@ import { Type } from "typebox";
 import {
   PROFILE_SOURCE_TOOL,
   PROFILES_FILE_VERSION,
-  globToRegExp,
+  globMatch,
   ineffectiveEntries,
   isProfileKey,
   matchesAny,
@@ -107,18 +107,75 @@ const FULL: ProfileFields = {
 
 describe("key rule: pattern matching (Pi's --tools rule, mirrored)", () => {
   it("is anchored: a pattern must match the whole name", () => {
-    expect(globToRegExp("strata/*").test("strata/a")).toBe(true);
-    expect(globToRegExp("strata/*").test("strata/a/b")).toBe(true); // * spans "/"
-    expect(globToRegExp("strata/*").test("xstrata/a")).toBe(false);
-    expect(globToRegExp("strata/*").test("strata")).toBe(false);
+    expect(globMatch("strata/*", "strata/a")).toBe(true);
+    expect(globMatch("strata/*", "strata/a/b")).toBe(true); // * spans "/"
+    expect(globMatch("strata/*", "xstrata/a")).toBe(false);
+    expect(globMatch("strata/*", "strata")).toBe(false);
   });
 
   it("treats every character but * as literal, regex metacharacters included", () => {
-    expect(globToRegExp("z-ai/glm-5.4").test("z-ai/glm-5.4")).toBe(true);
-    expect(globToRegExp("z-ai/glm-5.4").test("z-ai/glm-5x4")).toBe(false);
-    expect(globToRegExp("a.b+c").test("a.b+c")).toBe(true);
-    expect(globToRegExp("a.b+c").test("axbxc")).toBe(false);
-    expect(globToRegExp("v[1]").test("v1")).toBe(false);
+    expect(globMatch("z-ai/glm-5.4", "z-ai/glm-5.4")).toBe(true);
+    expect(globMatch("z-ai/glm-5.4", "z-ai/glm-5x4")).toBe(false);
+    expect(globMatch("a.b+c", "a.b+c")).toBe(true);
+    expect(globMatch("a.b+c", "axbxc")).toBe(false);
+    expect(globMatch("v[1]", "v1")).toBe(false);
+  });
+
+  // The third column is what the regex matcher said that this walk replaced
+  // (`^`, the parts joined by `.*`, `$`): read from it before the change.
+  it("globMatch gives the answers of the regex matcher it replaced, pair by pair", () => {
+    const table: Array<[pattern: string, name: string, matches: boolean]> = [
+      ["zai/glm-5.4", "zai/glm-5.4", true],
+      ["zai/glm-5.4", "zai/glm-5x4", false],
+      ["glm", "zai/glm-5.4", false],
+      ["strata/*", "strata/a", true],
+      ["strata/*", "strata/a/b", true],
+      ["strata/*", "xstrata/a", false],
+      ["strata/*", "strata", false],
+      ["*", "anything", true],
+      ["*", "", true],
+      ["*a", "aaa", true],
+      ["a*", "aaa", true],
+      ["*a*", "banana", true],
+      ["*a*", "bn", false],
+      ["a*a", "aaa", true],
+      ["a*a*a", "aaaa", true],
+      ["a*a*a", "aa", false],
+      ["**", "x/y", true],
+      ["a**b", "axxb", true],
+      ["mcp__*", "mcp__fs__read", true],
+      ["mcp__*", "read", false],
+      ["*.b+c", "a.b+c", true],
+      ["*.b+c", "axbxc", false],
+      ["v[1]", "v1", false],
+      ["v[1]", "v[1]", true],
+      ["(x)?^$|{y}", "(x)?^$|{y}", true],
+      ["a\\b", "a\\b", true],
+      ["ünï*", "ünïcode", true],
+      ["*çe", "garçonçe", true],
+      ["*a*aa*aaa", "aaaaaa", true],
+      ["*a*aa*aaa", "aaaaab", false],
+      ["*-", "-x-", true],
+    ];
+    expect(table.length).toBeGreaterThanOrEqual(20);
+    for (const [pattern, name, matches] of table) {
+      expect(globMatch(pattern, name), `${pattern} ~ ${name}`).toBe(matches);
+      expect(matchesGlob(pattern, name), `${pattern} ~ ${name}`).toBe(matches);
+    }
+  });
+
+  it("a pathological pattern finishes at once: no regex, so no backtracking", () => {
+    // The regex matcher needed 6.6 s for 12 of these stars and over 15 s for 14.
+    const pattern = `${"*a".repeat(16)}*b`;
+    const name = "a".repeat(44);
+    const started = Date.now();
+    expect(globMatch(pattern, name)).toBe(false);
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(globMatch(pattern, `${name}b`)).toBe(true); // the run the pattern is made for
+    // The shape of the finding: runs that grow, and a name that just falls short.
+    const growing = `${Array.from({ length: 12 }, (_, i) => `*${"a".repeat(i + 1)}`).join("")}*c`;
+    expect(globMatch(growing, `${"a".repeat(77)}c`)).toBe(false); // one a short
+    expect(globMatch(growing, `${"a".repeat(78)}c`)).toBe(true);
   });
 
   it("matchesGlob: without * it is an exact comparison", () => {

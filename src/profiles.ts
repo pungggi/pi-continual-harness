@@ -94,21 +94,44 @@ export const PROFILES_FILE_VERSION = 1;
 
 /**
  * Pi's pattern rule for tool names (`--tools`, `toolExposure`; mcp.md):
- * `*` matches any characters, every other character is literal. Anchored, so
- * a pattern must match the whole name. Mirrored here on purpose, so a profile
- * glob means what a `--tools` pattern means.
+ * `*` matches any characters (none included), every other character is
+ * literal. Anchored, so a pattern must match the whole name. Mirrored here on
+ * purpose, so a profile glob means what a `--tools` pattern means.
+ *
+ * No regex: `*a*aa*aaa*…` as a regex backtracks over every split of a long
+ * run of `a` and can run for minutes. This walk is greedy and never steps
+ * back: `star` is the last `*` met, `resume` the name position its tail is
+ * matched from. A mismatch moves `resume` one ahead (it only moves forward).
+ * Pure.
  */
-export function globToRegExp(pattern: string): RegExp {
-  const source = pattern
-    .split("*")
-    .map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&"))
-    .join(".*");
-  return new RegExp(`^${source}$`);
+export function globMatch(pattern: string, name: string): boolean {
+  let p = 0; // position in the pattern
+  let n = 0; // position in the name
+  let star = -1; // position of the last `*` in the pattern, -1 when there is none yet
+  let resume = 0; // the name position the text after `star` is matched from
+  while (n < name.length) {
+    if (p < pattern.length && pattern[p] === "*") {
+      star = p++;
+      resume = n;
+    } else if (p < pattern.length && pattern[p] === name[n]) {
+      p++;
+      n++;
+    } else if (star !== -1) {
+      // The tail after the last `*` matched too little: let that `*` take
+      // one more character and try the tail again.
+      p = star + 1;
+      n = ++resume;
+    } else {
+      return false;
+    }
+  }
+  while (p < pattern.length && pattern[p] === "*") p++; // trailing `*` takes the rest
+  return p === pattern.length;
 }
 
 /** Whether `pattern` (an exact name or a glob) matches `name`. Pure. */
 export function matchesGlob(pattern: string, name: string): boolean {
-  return pattern === name || (pattern.includes("*") && globToRegExp(pattern).test(name));
+  return globMatch(pattern, name);
 }
 
 /** Whether `name` matches any pattern of a list. An absent or empty list

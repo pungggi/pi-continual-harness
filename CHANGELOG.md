@@ -28,6 +28,12 @@ the git tags (`git tag -l`) and the [GitHub release history](https://github.com/
   `messages` (custom messages by `customType` glob), applied in
   `context_with_system`.
 
+### Fixed
+
+- **A profile glob with many stars no longer blocks the session.** Patterns
+  are matched by a linear walk, not by a regex: `*a*aa*aaa*…` over a long run
+  of `a` took seconds to minutes before. The answers are the same.
+
 ## [0.28.0] — 2026-12-25
 
 ### Added
