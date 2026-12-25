@@ -58,23 +58,25 @@ const PROFILE: ModelProfile = {
   blocks: { sections: ["project_context", "addendum", "docs"] },
 } satisfies ModelProfile & ProfileFields;
 
-interface Sectioned {
-  sections: Record<string, string>;
-  content?: string;
-}
 interface PiPrompt {
   buildSystemPromptSections(input: unknown): Record<string, string>;
   buildSystemPrompt(input: unknown): string;
 }
-interface PiRunner {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  new (extensions: unknown[], runtime: unknown, cwd: string): { emitBeforeAgentStart(
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+interface RunnerInstance {
+  emitBeforeAgentStart(
     trigger: unknown,
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     options: unknown,
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  ): Promise<{ systemPromptOptions: any }> };
+  ): Promise<{ systemPromptOptions: Record<string, unknown> }>;
+  createContext(): unknown;
+  onError(listener: (error: { error: string }) => void): () => void;
+}
+interface PiRunner {
+  new (
+    extensions: unknown[],
+    runtime: unknown,
+    cwd: string,
+    sessionManager?: unknown,
+  ): RunnerInstance;
 }
 
 let piPrompt: Promise<PiPrompt> | undefined;
@@ -111,7 +113,7 @@ const baseOptions = () => ({
   toolSnippets: Object.fromEntries(BASE.map((name) => [name, `${name} tool.`])),
 });
 
-type Handler = (event: Record<string, unknown>, ctx: unknown) => Promise<unknown>;
+type Handler = (event?: unknown, ctx?: unknown) => unknown | Promise<unknown>;
 
 /** An extension as the runner lists it: a path and its handlers by event. */
 const extension = (path: string, handlers: Record<string, Handler[]>) => ({
@@ -122,7 +124,7 @@ const extension = (path: string, handlers: Record<string, Handler[]>) => ({
 /** pi-ask's handler, as installed (src/index.ts): it returns the current
  *  prompt plus its own text, which pi stores as `forceSystemPrompt`. */
 const forcingHandler: Handler = async (event) => ({
-  systemPrompt: `${event.systemPrompt as string}\n\nPI_ASK_CONFIG_PROMPT`,
+  systemPrompt: `${(event as { systemPrompt: string }).systemPrompt}\n\nPI_ASK_CONFIG_PROMPT`,
 });
 
 let dir: string;
@@ -198,7 +200,7 @@ async function run(
     getThinkingLevel: () => "medium",
     setThinkingLevel: () => {},
   };
-  const runner = new ExtensionRunner(list, runtime, "/p");
+  const runner = new ExtensionRunner(list, runtime, "/p", undefined);
   runtime.createContext = () => runner.createContext();
   const errors: string[] = [];
   runner.onError((e: { error: string }) => errors.push(e.error));
@@ -212,7 +214,7 @@ async function run(
   return {
     text: forced ?? prompt.buildSystemPrompt(options),
     sections: forced ? {} : prompt.buildSystemPromptSections(options),
-    tools: [...options.selectedTools],
+    tools: [...(options.selectedTools as string[])],
   };
 }
 

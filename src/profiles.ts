@@ -596,10 +596,10 @@ export function patchPromptOptions<
  * went with the owner's text, as `blocks.sections` asks. Returns whether
  * anything changed. Pure.
  */
-export function patchForcedPrompt<S extends { name: string }, F extends { path: string; content: string }>(
-  options: PromptOptionsLike<S, F>,
-  profile: ModelProfile,
-): boolean {
+export function patchForcedPrompt<
+  S extends { name: string },
+  F extends { path: string; content: string },
+>(options: PromptOptionsLike<S, F>, profile: ModelProfile): boolean {
   const forced = options.forceSystemPrompt;
   if (forced === undefined) return false;
   const names = [...(profile.blocks?.sections ?? [])];
