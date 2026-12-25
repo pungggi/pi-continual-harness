@@ -1225,9 +1225,7 @@ describe("blocks: what a profile leaves out of the model context (plan section 1
 
   it("a blocked section is built as a stub: docs, and `sections` is created", async () => {
     const o = await promptOracle();
-    expect(section(o.buildSystemPromptSections(piOptions()), "docs")).toContain(
-      "Pi documentation",
-    );
+    expect(section(o.buildSystemPromptSections(piOptions()), "docs")).toContain("Pi documentation");
     const options = piOptions();
     expect(patchPromptOptions(options, stored("zai/*", { blocks: { sections: ["docs"] } }))).toBe(
       true,
@@ -1241,7 +1239,10 @@ describe("blocks: what a profile leaves out of the model context (plan section 1
   it("a blocked addendum keeps the profile's rules and drops APPEND_SYSTEM.md", async () => {
     const o = await promptOracle();
     const options = piOptions();
-    const profile = stored("zai/*", { appendSystem: "Be terse.", blocks: { sections: ["addendum"] } });
+    const profile = stored("zai/*", {
+      appendSystem: "Be terse.",
+      blocks: { sections: ["addendum"] },
+    });
     expect(patchPromptOptions(options, profile)).toBe(true);
     // the owner text left with the addendum: the profile text stands alone
     expect(options.appendSystemPrompt).toBe(profileAddendum(profile));
@@ -1258,7 +1259,10 @@ describe("blocks: what a profile leaves out of the model context (plan section 1
     const o = await promptOracle();
     const own = { context_search_guidelines: "`context_search` searches.", extra: "E" };
     const options = { ...piOptions(), sections: { ...own } };
-    patchPromptOptions(options, stored("zai/*", { blocks: { sections: ["context_search_guidelines"] } }));
+    patchPromptOptions(
+      options,
+      stored("zai/*", { blocks: { sections: ["context_search_guidelines"] } }),
+    );
     const built = o.buildSystemPromptSections(options);
     expect(section(built, "context_search_guidelines")).toBe(
       block("context_search_guidelines", " "),
@@ -1272,9 +1276,9 @@ describe("blocks: what a profile leaves out of the model context (plan section 1
     const options = piOptions();
     const before = section(o.buildSystemPromptSections(options), "preamble");
     // the validator rejects it; this is the second door
-    expect(patchPromptOptions(options, stored("zai/*", { blocks: { sections: ["preamble"] } }))).toBe(
-      false,
-    );
+    expect(
+      patchPromptOptions(options, stored("zai/*", { blocks: { sections: ["preamble"] } })),
+    ).toBe(false);
     expect(options.sections).toBeUndefined(); // pi throws on `preamble` as a custom section
     expect(section(o.buildSystemPromptSections(options), "preamble")).toBe(before);
   });
