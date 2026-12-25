@@ -459,7 +459,8 @@ export async function onModelSelect(
 /**
  * before_agent_start (inside the existing handler in inject.ts): the prompt
  * half of the profile, plus the tool re-filter. The re-filter is what makes a
- * put, a delete and a tool registered mid-run take effect at the next run.
+ * put, a delete and a tool registered mid-run take effect at the next run. The
+ * field `blocks` is applied at the next request, also inside a running run.
  * Pi hands a fresh copy of the options per run, so nothing accumulates.
  * Without a profile only `model_profile` can leave the run's tools.
  */
@@ -549,7 +550,7 @@ export async function executeModelProfile(
       case "put": {
         const stored = await putProfile(request.key, request.fields);
         const notes = notesFor(stored);
-        const lead = `Stored the profile of "${stored.key}". It applies at the next run or model switch.`;
+        const lead = `Stored the profile of "${stored.key}". It applies at the next run or model switch; blocks applies already at the next request.`;
         return toolResult(
           { profile: stored },
           [lead, line(stored), ...notes.map((n) => `No effect: ${n}`)].join("\n"),
@@ -561,7 +562,7 @@ export async function executeModelProfile(
         return deleted
           ? toolResult(
               { key: request.key, deleted: true },
-              `Deleted the profile of "${request.key}". It applies at the next run or model switch.`,
+              `Deleted the profile of "${request.key}". It applies at the next run or model switch; blocks applies already at the next request.`,
             )
           : toolResult(
               { key: request.key, deleted: false },
@@ -600,7 +601,7 @@ export async function renderProfilesReport(): Promise<string> {
   );
   if (loadProblem) lines.push(`Warning: ${profilesPath} ${loadProblem}`);
   lines.push(
-    "Change a profile with the model_profile tool or /harness profiles put|delete; it applies at the next run or model switch.",
+    "Change a profile with the model_profile tool or /harness profiles put|delete; it applies at the next run or model switch, blocks already at the next request.",
   );
   return lines.join("\n");
 }

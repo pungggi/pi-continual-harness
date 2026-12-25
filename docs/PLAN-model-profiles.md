@@ -84,7 +84,7 @@ depends on file order (`outranks`, `resolveProfile` in `src/profiles.ts`).
 | `session_start` (lifecycle.ts) | load sidecar, read the last `harness-profile` session entry, apply for `ctx.model` |
 | `model_select` (entry.ts) | apply for `event.model`, or restore |
 | `before_agent_start` (the existing handler in inject.ts) | prompt half, plus the tool re-filter. No second handler |
-| `model_profile` put or delete | takes effect at the next run |
+| `model_profile` put or delete | takes effect at the next run (`blocks`: at the next request, also inside a running run) |
 
 - **Tools:** candidates = active tools plus the ones the profile removed. The
   plan keeps `model_profile`, then applies `allow`, `deny`, `mcp.disable`.

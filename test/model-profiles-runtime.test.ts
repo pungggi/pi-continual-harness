@@ -347,7 +347,7 @@ describe("apply at session_start", () => {
           "test/cheap (tool, updated 1970-01-01T00:00:00.002Z) tools.allow read",
           "Active model: test/cheap. Effective profile: test/cheap.",
           "Applied now: tools removed bash, edit, write, model_profile.",
-          "Change a profile with the model_profile tool or /harness profiles put|delete; it applies at the next run or model switch.",
+          "Change a profile with the model_profile tool or /harness profiles put|delete; it applies at the next run or model switch, blocks already at the next request.",
         ].join("\n"),
       },
     ]);
@@ -763,7 +763,7 @@ describe("put, get, delete round trip on a temp sidecar", () => {
       f.pi,
     );
     expect(text(put)).toMatch(
-      /^Stored the profile of "test\/cheap"\. It applies at the next run or model switch\.\ntest\/cheap \(tool, updated \S+\) appendSystem 9 chars; tools\.deny write$/,
+      /^Stored the profile of "test\/cheap"\. It applies at the next run or model switch; blocks applies already at the next request\.\ntest\/cheap \(tool, updated \S+\) appendSystem 9 chars; tools\.deny write$/,
     );
     expect(put.details.notes).toEqual([]); // "write" is registered: the entry has an effect
     expect(text(put)).not.toContain("No effect:");
@@ -1008,7 +1008,7 @@ describe("/harness profiles lists", () => {
           "test/cheap (tool, updated 1970-01-01T00:00:00.002Z) appendSystem 9 chars; tools.deny write",
           "Active model: test/cheap. Effective profile: test/cheap.",
           "Applied now: tools removed write.",
-          "Change a profile with the model_profile tool or /harness profiles put|delete; it applies at the next run or model switch.",
+          "Change a profile with the model_profile tool or /harness profiles put|delete; it applies at the next run or model switch, blocks already at the next request.",
         ].join("\n"),
       },
     ]);
@@ -1045,7 +1045,7 @@ describe("/harness profiles put and delete: the human write form (plan section 1
       {
         level: "info",
         msg: expect.stringContaining(
-          'Stored the profile of "test/cheap". It applies at the next run or model switch.',
+          'Stored the profile of "test/cheap". It applies at the next run or model switch; blocks applies already at the next request.',
         ),
       },
     ]);
@@ -1073,7 +1073,7 @@ describe("/harness profiles put and delete: the human write form (plan section 1
     expect(second.notifications).toEqual([
       {
         level: "info",
-        msg: 'Deleted the profile of "test/cheap". It applies at the next run or model switch.',
+        msg: 'Deleted the profile of "test/cheap". It applies at the next run or model switch; blocks applies already at the next request.',
       },
     ]);
     expect(readSidecar().profiles).toEqual([]);

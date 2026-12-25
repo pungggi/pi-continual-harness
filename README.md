@@ -628,7 +628,8 @@ Not changed on purpose:
 
 A **model profile** is a small set of per-model settings that the model writes
 through the `model_profile` tool: system prompt text, context files, skills,
-tools, MCP tools and a thinking level. Why: one model gets a different harness
+tools, MCP tools, a thinking level and blocks (prompt sections and messages to
+leave out). Why: one model gets a different harness
 than another (a cheaper model fewer tools, one model family a skill hidden)
 with no config edit and no restart.
 
@@ -643,10 +644,20 @@ model_profile({ action: "put", key: "strata/*", profile: {
 ```
 
 Every model under `strata/` then runs without those skills and tools, from its
-next run on. The other actions are `list`, `get` and `delete`.
+ext run on. A local model can also drop prompt sections and messages that other
+extensions add:
+
+```js
+model_profile({ action: "put", key: "strata/glimmer-gsq-rco-iq3_s", profile: {
+  blocks: { sections: ["project_context", "addendum", "docs"], messages: ["context-engine-bootstrap"] },
+} })
+```
+
+The other actions are `list`, `get` and `delete`.
 
 - **When it applies**: at session start, at a model switch, and at the next
-  run after a `put` or a `delete`.
+  run after a `put` or a `delete`. The field `blocks` applies already at the
+  next request, also inside a running run.
 - **Which profile wins**: an exact key beats a glob. Of two globs the more
   specific one wins. An empty profile `{}` opts one model out of a glob.
 - **What it can hold**: `appendSystem` (at most 2000 characters),
@@ -654,6 +665,10 @@ next run on. The other actions are `list`, `get` and `delete`.
   `tools` (`allow`, `deny`), `mcp` (`disable`) and `thinkingLevel`. `show` and
   `allow` keep only matches; `hide` and `deny` drop matches. Each list holds
   at most 20 entries of 200 characters.
+- **`blocks`** (`sections`, `messages`): prompt sections to leave out, named by
+  their tag (`project_context`, `addendum`, `docs`, or a custom section), and
+  custom-message types to leave out of the context (`context-engine-bootstrap`).
+  `preamble` and `*` are rejected as section names.
 - **`model_profile` is active only under a matching profile.** A model
   without a profile does not get the tool, and a profile's `tools.allow` and
   `tools.deny` may remove it like any other tool. Why: a profile owns its tool
@@ -670,6 +685,16 @@ next run on. The other actions are `list`, `get` and `delete`.
   after the next session start.
 - **A broken file never stops a session**: only the valid entries apply, and
   the session gets one warning line.
+- **Limits in Pi**:
+  - **MCP `disable` hides tools only.** The server process keeps running, and
+    tools that tool search or codemode expose stay reachable. A hard switch is
+    `enabled: false` in `mcp.json`.
+  - **A profile cannot hide a single tool's declaration.** Pi sets its own
+    hidden list after the handlers. Use `tools.deny` to remove a tool.
+  - **A changed prompt text is one cache miss.** Sections removed by `blocks`
+    change the system prompt text; Pi re-reads the prefix once when it changes.
+  - **Not verified**: the forced-prompt path (`SYSTEM.md` or `--system-prompt`)
+    together with `blocks`.
 - **`/harness profiles`** lists every profile, the effective one for the
   active model, and what is applied now.
 - **`/harness profiles put <key> <json>`** stores the profile of a key.
