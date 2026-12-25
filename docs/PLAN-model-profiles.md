@@ -214,8 +214,8 @@ Open:
 
 ## 12. `blocks`: prompt blocks a profile leaves out
 
-Status: **data model done, application open** (branch `work/profile-blocks`,
-2026-12-25).
+Status: **data model done, application built, runtime tests open** (branch
+`work/profile-blocks-2`, 2026-12-25).
 
 - **`blocks.sections`**: tag names of system prompt sections to hide
   (`project_context`, `addendum`, `docs`, a custom section).
@@ -260,4 +260,20 @@ the hook the harness already owns. It runs after every `context` handler.
 pi-context-engine registers none. Check first: the shape of the leading
 system message there (`content` or `sections`).
 
-Not built: the application, its runtime tests, README, CHANGELOG.
+**Decision and build (2026-12-25).** Both halves are applied in
+`context_with_system` (`src/inject.ts`, `handleContextWithSystem`; helper
+`withoutSections` in `src/profiles.ts`).
+
+- **Event shape in Pi 1.11.0 and 1.6.0**: `event.messages` is the full
+  transcript. The leading system message carries the prompt structured:
+  `content` is empty and `sections` maps each name to `<name>…</name>`
+  (`system-prompt.js`, L133). A later system message patches sections by name.
+- **Sections**: a blocked name is a key dropped from every system message, so a
+  later patch cannot add it back. Flat text is cut with `stripSectionBlocks`.
+  `preamble` has no tag and is never a block.
+- **Cost**: one cache miss when a block starts or stops applying (the prompt
+  prefix changes once). A steady block costs nothing.
+- **Limit**: a forced `systemPrompt` (another extension) replaces the prompt
+  after this hook. Sections are then not cut.
+
+Not built: runtime tests, README, CHANGELOG.
