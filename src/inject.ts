@@ -15,6 +15,11 @@
 //  an owned transcript — when there is nothing to inject, and otherwise keeps
 //  the system message at index 0 and appends the block to it.
 //
+//  It is also where the profile's `blocks` take effect (plan section 12): the
+//  hook runs after every `context` handler, so a section or a custom message
+//  another extension adds is cut from the request whatever the extension
+//  order. Without `blocks` the handler returns what it returned before.
+//
 // WHAT gets rendered is decided by the selection policy in select.ts (on by
 // default): importance-ordered, capped per kind and by a total token budget, so
 // the block stays bounded as the harness accumulates. Configurable / opt-out via
@@ -52,7 +57,8 @@ import { resolveBindingKey, branchEntries } from "./vmodel.js";
 import type { ComponentKind, HarnessItem, NormalizedProvenance } from "./types.js";
 import { DEFAULT_PROVENANCE } from "./types.js";
 import { visibilityOf, type VisibilityOptions } from "./audience.js";
-import { applyProfileToRun } from "./profile-runtime.js";
+import { applyProfileToRun, effectiveProfile } from "./profile-runtime.js";
+import { withoutMessages, withoutSections } from "./profiles.js";
 
 const TITLES: Record<ComponentKind, string> = {
   prompt: "Self-improved prompt notes",
@@ -260,8 +266,9 @@ export async function handleBeforeAgentStart(
 }
 
 /** context_with_system handler — see module header. Returns the owned
- *  transcript (or undefined when nothing is injected), same as the inline
- *  handler it replaces; exported for entry.ts's dynamic delegation. */
+ *  transcript (or undefined when there is nothing to inject and nothing to
+ *  hide), same as the inline handler it replaces; exported for entry.ts's
+ *  dynamic delegation. */
 export async function handleContextWithSystem(
   event: ContextWithSystemEvent,
   ctx: ExtensionContext,
@@ -290,17 +297,43 @@ export async function handleContextWithSystem(
   // absent block (a partial config a direct caller could hand in) is the
   // shipped default.
   const block = renderHarnessBlock(key, injection, provenance, visibilityOf(crossModel));
-  if (!block) return; // nothing to inject — do not own the transcript
-  const messages = [...event.messages];
-  const sys = messages[0] as
+  // The profile's `blocks` (plan section 12): what the model of this run must
+  // not see. Applied here and not at agent start on purpose: this hook runs
+  // after every `context` handler of every extension, so a section or a
+  // message that another extension adds — or adds again — is cut from the
+  // request, whatever the extension order. Only the request changes; the
+  // transcript keeps what happened.
+  const blocks = effectiveProfile()?.blocks;
+  const sections = blocks?.sections;
+  const patterns = blocks?.messages;
+  if ((sections?.length ?? 0) === 0 && (patterns?.length ?? 0) === 0) {
+    // No profile, or a profile without `blocks`: the path of a session without
+    // profiles, unchanged.
+    return withHarnessBlock(event.messages, block);
+  }
+  const hidden = withoutMessages(withoutSections(event.messages, sections ?? []), patterns);
+  return withHarnessBlock(hidden, block) ?? { messages: hidden };
+}
+
+/** The transcript with the harness block appended to the leading system
+ *  message; undefined when there is no block or no system message to append
+ *  to. pi sends what the handler returns verbatim, so nothing is owned before
+ *  there is something to inject. */
+function withHarnessBlock<M extends ContextWithSystemEvent["messages"][number]>(
+  messages: readonly M[],
+  block: string | undefined,
+): { messages: M[] } | undefined {
+  if (!block) return undefined; // nothing to inject — do not own the transcript
+  const out = [...messages];
+  const sys = out[0] as
     | { role?: string; content?: string | Array<{ type: string; text?: string }> }
     | undefined;
-  if (sys?.role !== "system" || sys.content === undefined) return;
-  messages[0] = {
+  if (sys?.role !== "system" || sys.content === undefined) return undefined;
+  out[0] = {
     ...sys,
     content: appendToSystemContent(sys.content, block),
-  } as (typeof messages)[number];
-  return { messages };
+  } as M;
+  return { messages: out };
 }
 
 export function registerInjection(pi: ExtensionAPI): void {

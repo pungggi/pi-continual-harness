@@ -116,6 +116,12 @@ export function currentModelKey(): string | undefined {
   return currentModel;
 }
 
+/** The profile in effect for the run's model: the one `applyProfileToRun`
+ *  resolved at agent start, the model the prompt half was built for. */
+export function effectiveProfile(): ModelProfile | undefined {
+  return resolveProfile(profiles, currentModel);
+}
+
 /** A copy of what the active profile takes away right now. */
 export function getAppliedRemovals(): AppliedRemovals {
   return {

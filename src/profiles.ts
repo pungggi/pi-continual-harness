@@ -550,11 +550,93 @@ export function stripSectionBlocks(text: string, names: readonly string[]): stri
  * (the profile glob rule). A message without a `customType` always stays.
  * Returns a new list; nothing is dropped from one without a match. Pure.
  */
-export function withoutMessages<M extends { customType?: string }>(
+export function withoutMessages<M>(
   messages: readonly M[],
   patterns: readonly string[] | undefined,
 ): M[] {
-  return messages.filter((m) => m.customType === undefined || !matchesAny(patterns, m.customType));
+  // Unconstrained on purpose: a constraint made only of optional fields
+  // (`customType?`) rejects every message role that has none.
+  return messages.filter((m) => {
+    const { customType } = m as { customType?: string };
+    return customType === undefined || !matchesAny(patterns, customType);
+  });
+}
+
+// ---- hidden blocks: the request's system messages ---------------------------
+
+/** What `withoutSections` reads of a message: pi's `SystemMessage` fields, loosely. */
+export interface SystemMessageLike {
+  role: string;
+  content?: unknown;
+  /** pi's `SystemMessage.sections`: the leading system message holds the prompt
+   *  by name (`<name>\n…\n</name>`), a later one holds a patch by name (`null`
+   *  removes the section). */
+  sections?: Record<string, string | null>;
+  toolsAdded?: readonly unknown[];
+  toolsRemoved?: readonly unknown[];
+}
+
+/** True when a system message carries no text, no section and no tool declaration. */
+function carriesNothing(message: SystemMessageLike): boolean {
+  const text =
+    message.content === undefined
+      ? ""
+      : typeof message.content === "string"
+        ? message.content
+        : " ";
+  return (
+    text === "" &&
+    Object.keys(message.sections ?? {}).length === 0 &&
+    (message.toolsAdded?.length ?? 0) === 0 &&
+    (message.toolsRemoved?.length ?? 0) === 0
+  );
+}
+
+/**
+ * Leave the sections named in `names` out of the request's messages — the half
+ * of a profile's `blocks.sections` that `context_with_system` applies. Pi hands
+ * that hook the transcript, and there the prompt is structured
+ * (`dist/core/system-prompt.js`, `buildSystemPromptState`): the leading system
+ * message has an empty `content` and a `sections` record (name →
+ * `<name>\n…\n</name>`), and a later system message patches sections by name. So a
+ * named section is a key to drop, on every system message, or a later patch
+ * would add it back. A system message that carries its text flat instead (a
+ * prompt an extension added as text) is cut with `stripSectionBlocks`. The
+ * preamble has no tag, so it is never a block. A later system message left with
+ * nothing to carry is left out; the leading one always stays. Returns a new
+ * list and new messages; nothing matches, nothing changes. Pure.
+ */
+export function withoutSections<M extends SystemMessageLike>(
+  messages: readonly M[],
+  names: readonly string[],
+): M[] {
+  const tags = names.filter((name) => name !== "preamble");
+  const out: M[] = [];
+  messages.forEach((message, index) => {
+    if (message.role !== "system" || tags.length === 0) {
+      out.push(message);
+      return;
+    }
+    let next = message;
+    const sections = message.sections;
+    if (sections !== undefined) {
+      const kept = Object.fromEntries(
+        Object.entries(sections).filter(([name]) => !tags.includes(name)),
+      );
+      if (Object.keys(kept).length !== Object.keys(sections).length) {
+        const { sections: _cut, ...rest } = message;
+        // A spread off the original keeps the key order of the message pi built.
+        next = (Object.keys(kept).length === 0 ? rest : { ...message, sections: kept }) as M;
+      }
+    }
+    if (typeof next.content === "string") {
+      const text = stripSectionBlocks(next.content, tags);
+      if (text !== next.content) next = { ...next, content: text };
+    }
+    if (index > 0 && next !== message && carriesNothing(next)) return;
+    out.push(next);
+  });
+  return out;
 }
 
 // ---- listing ----------------------------------------------------------------
