@@ -26,6 +26,18 @@ export async function primeDefaultConfig(): Promise<void> {
   );
 }
 
+/** The prompt options Pi hands `before_agent_start` (a required field of the
+ *  event since Pi 0.68.0). The harness reads the run's tools there in every
+ *  run (the model_profile gate, docs/PLAN-model-profiles.md section 12), so a
+ *  fake event of that hook carries them. No tool and no profile field: a run
+ *  without a profile then changes nothing. */
+export const START_OPTIONS = {
+  appendSystemPrompt: "",
+  contextFiles: [],
+  skills: [],
+  selectedTools: [] as string[],
+};
+
 export type Handler = (event?: unknown, ctx?: unknown) => unknown | Promise<unknown>;
 
 export interface FakeCtx {
@@ -61,6 +73,10 @@ export function makeFakePi(branch: unknown[], cwd = "/tmp") {
   const selects: Array<string | undefined> = [];
   const confirms: boolean[] = [];
 
+  /** The active tools and the thinking level: what a profile transition
+   *  touches. The list starts empty, so a session without a tool has nothing
+   *  a profile can remove; a test that needs one calls pi.setActiveTools. */
+  let activeTools: string[] = [];
   const pi = {
     on: (ev: string, h: Handler) => {
       const arr = handlers.get(ev) ?? [];
@@ -83,6 +99,13 @@ export function makeFakePi(branch: unknown[], cwd = "/tmp") {
     appendEntry: (customType: string, data: unknown) => {
       entries.push({ type: "custom", customType, data });
     },
+    getActiveTools: () => [...activeTools],
+    setActiveTools: (names: string[]) => {
+      activeTools = [...names];
+    },
+    getAllTools: () => activeTools.map((name) => ({ name })),
+    getThinkingLevel: () => "medium",
+    setThinkingLevel: () => {},
     sendUserMessage: (msg: string, opts?: unknown) => {
       sentMessages.push(msg);
       sendOptions.push(opts);

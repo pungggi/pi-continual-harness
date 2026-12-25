@@ -138,8 +138,10 @@ export async function onSessionStart(pi: ExtensionAPI, ctx: ExtensionContext): P
   // Model profiles (docs/PLAN-model-profiles.md): load the sidecar, restore
   // exactly what the last profile took away (the `harness-profile` entry),
   // then apply the profile of ctx.model — before any turn, so the first run
-  // already sees the profiled harness. Quiet when there is no profile and
-  // nothing recorded. Soft-fail like the sync above.
+  // already sees the profiled harness. A model without a profile loses
+  // model_profile, which is active only under a matching profile (plan
+  // section 12). Quiet when there is no profile, nothing is recorded and the
+  // tool is not active. Soft-fail like the sync above.
   try {
     await startProfiles(pi, ctx);
   } catch (err) {

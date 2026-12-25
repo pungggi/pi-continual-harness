@@ -597,10 +597,11 @@ describe("planTools: what stays active under a profile", () => {
   ];
   const plan = (fields: ProfileFields) => planTools(candidates, stored("zai/*", fields));
 
-  it("without a profile every candidate stays, as a copy", () => {
-    const planned = planTools(candidates, undefined);
-    expect(planned).toEqual(candidates);
-    expect(planned).not.toBe(candidates);
+  it("without a profile every candidate stays but model_profile, as a copy", () => {
+    const ungated = candidates.filter((name) => name !== MODEL_PROFILE_TOOL);
+    expect(planTools(candidates, undefined)).toEqual(ungated);
+    expect(planTools(candidates, undefined)).not.toBe(candidates);
+    expect(planTools(["read", "write"], undefined)).toEqual(["read", "write"]);
     expect(plan({})).toEqual(candidates);
   });
 

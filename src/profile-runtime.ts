@@ -11,17 +11,19 @@
 // restores exactly that: the candidates are ALWAYS the active tools plus the
 // recorded removals, and the entry is rewritten whenever the removals change.
 //
-// WHY NOTHING HAPPENS WITHOUT A PROFILE. With no profile in the sidecar and
-// nothing recorded in the session, every function here returns before it
-// touches pi: a session that never used profiles pays no call and gets no
-// entry.
+// WHY ALMOST NOTHING HAPPENS WITHOUT A PROFILE. With no profile in the
+// sidecar and nothing recorded in the session, the only change there can be
+// is `model_profile` leaving the active tools: the tool is active only under
+// a matching profile (plan section 12, rule 1). Where it is not active, every
+// function here returns before it touches pi: a session that never used
+// profiles pays no call and gets no entry.
 
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { AgentToolResult, ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { THINKING_LEVEL_VALUES } from "./schemas.js";
+import { MODEL_PROFILE_TOOL, THINKING_LEVEL_VALUES } from "./schemas.js";
 import {
   ineffectiveEntries,
   parseProfilesFile,
@@ -134,8 +136,15 @@ function modelKeyOf(model: ModelLike | undefined): string | undefined {
   return model ? `${model.provider}/${model.id}` : undefined;
 }
 
-function isEmpty(state: AppliedRemovals): boolean {
-  return state.removedTools.length === 0 && state.thinking === undefined;
+/** True when nothing can change for a model without a profile: no level is
+ *  installed, nothing is recorded but `model_profile`, and `model_profile` is
+ *  not among `tools`, so it cannot leave either. */
+function gatedAlready(tools: readonly string[]): boolean {
+  return (
+    applied.thinking === undefined &&
+    applied.removedTools.every((name) => name === MODEL_PROFILE_TOOL) &&
+    !tools.includes(MODEL_PROFILE_TOOL)
+  );
 }
 
 // ---- sidecar I/O -------------------------------------------------------------
@@ -305,7 +314,8 @@ export interface ProfileTransition {
  * `current` and the `active` tools. Restore first, then apply: the candidates
  * are the active tools plus exactly the recorded removals, and `planTools`
  * keeps what the profile leaves. A model without a profile gets every
- * recorded tool back.
+ * recorded tool back but `model_profile`, which is active only under a
+ * matching profile.
  *
  * Thinking level: a profile that names one installs it and records the level
  * to return to. While the level of the profile before it is still active,
@@ -380,7 +390,8 @@ function softly(notify: (message: string) => void, run: () => void): void {
 }
 
 /** Apply the profile of `model` through `pi.setActiveTools` (session_start
- *  and model_select). A model without a profile gets the recorded tools back. */
+ *  and model_select). A model without a profile gets the recorded tools back
+ *  and loses `model_profile`; one with a profile keeps it or gets it back. */
 async function syncThroughPi(
   pi: ExtensionAPI,
   model: ModelLike | undefined,
@@ -389,10 +400,11 @@ async function syncThroughPi(
   await ensureLoaded();
   currentModel = modelKeyOf(model);
   const profile = resolveProfile(profiles, currentModel);
-  if (profile === undefined && isEmpty(applied)) return;
-  softly(notify, () =>
-    commit(pi, pi.getActiveTools(), profile, (names) => pi.setActiveTools(names)),
-  );
+  softly(notify, () => {
+    const active = pi.getActiveTools();
+    if (profile === undefined && gatedAlready(active)) return;
+    commit(pi, active, profile, (names) => pi.setActiveTools(names));
+  });
 }
 
 /** session_start (plan section 6, with the manager's refinement): load the
@@ -428,7 +440,7 @@ export async function onModelSelect(
  * half of the profile, plus the tool re-filter. The re-filter is what makes a
  * put, a delete and a tool registered mid-run take effect at the next run.
  * Pi hands a fresh copy of the options per run, so nothing accumulates.
- * Without a profile nothing is touched.
+ * Without a profile only `model_profile` can leave the run's tools.
  */
 export function applyProfileToRun<O extends PromptOptionsLike>(
   pi: ExtensionAPI,
@@ -439,12 +451,12 @@ export function applyProfileToRun<O extends PromptOptionsLike>(
   currentModel = modelKeyOf(model);
   const profile = resolveProfile(profiles, currentModel);
   patchPromptOptions(options, profile);
-  if (profile === undefined && isEmpty(applied)) return;
-  softly(notify, () =>
+  softly(notify, () => {
+    if (profile === undefined && gatedAlready(options.selectedTools)) return;
     commit(pi, options.selectedTools, profile, (names) => {
       options.selectedTools = names;
-    }),
-  );
+    });
+  });
 }
 
 // ---- the model_profile tool -------------------------------------------------

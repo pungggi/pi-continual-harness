@@ -46,7 +46,7 @@ import {
 } from "../src/store.js";
 import { registerTools } from "../src/tools.js";
 import type { HarnessItem, HarnessState } from "../src/types.js";
-import { makeFakePi, primeDefaultConfig } from "./helpers.js";
+import { makeFakePi, primeDefaultConfig, START_OPTIONS } from "./helpers.js";
 
 const GLM_53 = "zai/glm-5.3";
 const GLM_53F = "zai/glm-5.3-flash";
@@ -209,7 +209,13 @@ async function renderThroughHandlers(
   const ctx = { ...f.ctx(), model };
   await f.fire(
     "before_agent_start",
-    { type: "before_agent_start", messageType: "user", systemPrompt: "BASE", prompt: "hi" },
+    {
+      type: "before_agent_start",
+      messageType: "user",
+      systemPrompt: "BASE",
+      prompt: "hi",
+      systemPromptOptions: START_OPTIONS,
+    },
     ctx,
   );
   const [ret] = (await f.fire(

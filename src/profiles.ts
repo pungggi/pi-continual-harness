@@ -418,18 +418,21 @@ export function mcpToolPrefix(server: string): string {
 }
 
 /**
- * The tools that stay active under `profile`, from the `candidates` (the
- * unprofiled active set). Rules, in order: `model_profile` always stays; an
- * `allow` list keeps only its matches; a `deny` list drops its matches; an
- * `mcp.disable` entry drops every tool of that server. The order of the
- * candidates is kept (Pi treats the active tools as a set and keeps the order
- * of the ones that stay). Pure.
+ * The tools that stay active from the `candidates` (the unprofiled active
+ * set). Without a profile one tool stays out: `model_profile` is active only
+ * under a matching profile (plan section 12, rule 1). Under a profile, in
+ * order: `model_profile` always stays; an `allow` list keeps only its matches;
+ * a `deny` list drops its matches; an `mcp.disable` entry drops every tool of
+ * that server. The order of the candidates is kept (Pi treats the active tools
+ * as a set and keeps the order of the ones that stay). Pure.
  */
 export function planTools(
   candidates: readonly string[],
   profile: ModelProfile | undefined,
 ): string[] {
-  if (profile === undefined) return [...candidates];
+  if (profile === undefined) {
+    return candidates.filter((name) => name !== MODEL_PROFILE_TOOL);
+  }
   const allow = profile.tools?.allow;
   const deny = profile.tools?.deny;
   const disabled = profile.mcp?.disable ?? [];
