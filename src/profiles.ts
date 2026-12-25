@@ -511,6 +511,11 @@ export interface PromptOptionsLike<
    *  section of that name (`dist/core/system-prompt.js`,
    *  buildSystemPromptSections): the lever of `blocks.sections`. */
   sections?: Record<string, string>;
+  /** pi ≥ 1.6: set when a `before_agent_start` handler returned `systemPrompt`.
+   *  pi projects this FLAT text onto the request instead of the sections, so a
+   *  profile must patch it too when an earlier handler forced it (see
+   *  patchForcedPrompt). */
+  forceSystemPrompt?: string;
 }
 
 /** What a blocked section is replaced with. It must be truthy:
@@ -572,7 +577,43 @@ export function patchPromptOptions<
     }
   }
   if (blockSections(options, profile)) changed = true;
+  if (patchForcedPrompt(options, profile)) changed = true;
   return changed;
+}
+
+/**
+ * The forced-prompt half (pi ≥ 1.6, `extensions/runner.js`,
+ * emitBeforeAgentStart): a `before_agent_start` handler that ran BEFORE this
+ * one may have returned `systemPrompt`, which pi stores as
+ * `options.forceSystemPrompt` and projects onto the request verbatim
+ * (`agent-session.js`, _installAgentForcedPromptProjection). That text is a
+ * FLAT render taken before the profile touched the options, so the profile
+ * would reach the model only when the harness is the first extension
+ * (0.29.0/0.29.1). Without a forced prompt nothing happens. With one, the
+ * same rules apply to the flat text: every blocked section is cut with
+ * `stripSectionBlocks` (the cut `context_with_system` makes on the
+ * transcript), and the profile's own rules are appended — the flat `<addendum>`
+ * went with the owner's text, as `blocks.sections` asks. Returns whether
+ * anything changed. Pure.
+ */
+export function patchForcedPrompt<
+  S extends { name: string },
+  F extends { path: string; content: string },
+>(options: PromptOptionsLike<S, F>, profile: ModelProfile): boolean {
+  const forced = options.forceSystemPrompt;
+  if (forced === undefined) return false;
+  const names = [...(profile.blocks?.sections ?? [])];
+  // A skill list the profile empties leaves no `<skills>` block either: the
+  // flat render still carries the one built before the filter ran.
+  if (options.skills.length === 0) names.push("skills");
+  let text = stripSectionBlocks(forced, names);
+  if (profile.appendSystem !== undefined) {
+    const addendum = profileAddendum(profile);
+    if (!text.includes(addendum)) text = text ? `${text}\n\n${addendum}` : addendum;
+  }
+  if (text === forced) return false;
+  options.forceSystemPrompt = text;
+  return true;
 }
 
 /**
