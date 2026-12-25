@@ -8,6 +8,23 @@ Releases are tag-driven (`vX.Y.Z`) and published by GitHub Actions via npm
 Trusted Publishing. This file begins at 0.7.0; earlier releases are recorded in
 the git tags (`git tag -l`) and the [GitHub release history](https://github.com/pungggi/pi-continual-harness/releases).
 
+## [Unreleased]
+
+### Changed
+
+- **`model_profile` is active only under a matching profile.** A session whose
+  model has no profile loses the tool. A profile's `tools.allow` and
+  `tools.deny` may remove it too. This supersedes the 0.28.0 line "stays
+  active under every profile".
+- **`/harness profiles put <key> <json>` and `/harness profiles delete <key>`**
+  let the owner write a profile: same validation as the tool, source `tool`.
+
+### Added
+
+- **`blocks`** in a profile: `sections` (prompt sections to leave out) and
+  `messages` (custom messages by `customType` glob), applied in
+  `context_with_system`.
+
 ## [0.28.0] — 2026-12-25
 
 ### Added

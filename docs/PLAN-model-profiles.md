@@ -19,6 +19,7 @@ decided and researched. Section 11 lists what is not built yet.
 5. **No `tools.hidden` field.** Pi discards it (section 7).
 6. **`model_profile` stays active under every profile.** It is the only write
    surface, so an allow list without it would lock the model out.
+   Superseded 2026-12-25 by section 12.1: two rules, and a human write form.
 
 ## 1. Goal
 
@@ -214,8 +215,8 @@ Open:
 
 ## 12. `blocks`: prompt blocks a profile leaves out
 
-Status: **data model done, application built, runtime tests open** (branch
-`work/profile-blocks-2`, 2026-12-25).
+Status: **built: application, runtime tests (12), the two profile-tool rules,
+the human write form** (branch `work/profile-blocks-4`, 2026-12-25).
 
 - **`blocks.sections`**: tag names of system prompt sections to hide
   (`project_context`, `addendum`, `docs`, a custom section).
@@ -276,4 +277,39 @@ system message there (`content` or `sections`).
 - **Limit**: a forced `systemPrompt` (another extension) replaces the prompt
   after this hook. Sections are then not cut.
 
-Not built: runtime tests, README, CHANGELOG.
+Runtime tests: test/profile-blocks.test.ts. README: "Model profiles".
+
+### 12.1 `model_profile` under a profile: two rules (2026-12-25, built)
+
+Decision 6 of section 0 is superseded. The tool's declaration costs 636
+tokens on every request of every user (section 10).
+
+- **Rule 1**: `model_profile` is active only under a matching profile.
+  `planTools(undefined)` leaves it out.
+- **Rule 2**: the `tools.allow` and `tools.deny` of a profile may remove
+  `model_profile`. Both lists treat it like any other tool. `mcp.disable`
+  cannot remove it: it names servers.
+- **The human surfaces stay.** The sidecar file is untouched by any profile.
+  `/harness profiles` lists. `/harness profiles put <key> <json>` and
+  `/harness profiles delete <key>` write. Both go through
+  `executeModelProfile`: same validator, same write, source `tool`, so
+  older harness versions keep reading the profiles.
+
+Limits:
+
+- **The tool is present only with a matching profile.** A model without one
+  cannot write its first profile. The owner writes it with the command.
+- **A profile can hide the tool.** An `allow` list without it, or a `deny`
+  list with it, removes the tool. The model then depends on the owner.
+- **The human surfaces stay**: the sidecar file and `/harness profiles`.
+- **Every session without a matching profile gets one `setActiveTools` call
+  and one `harness-profile` entry** (`removedTools: ["model_profile"]`).
+  A resumed session reads the entry and stays quiet. So does a run while
+  nothing changed.
+
+Cache cost: a tool that leaves or returns changes the tools block of the
+prompt, so the cache is written again from that block on. That is once per
+transition and nothing in steady state.
+
+Not verified: the counts of calls and entries were checked with a fake pi in
+the unit tests, not in a live pi session.
