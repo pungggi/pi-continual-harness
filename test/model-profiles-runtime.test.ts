@@ -731,6 +731,19 @@ describe("no profile changes nothing but model_profile", () => {
     expect(f.setTools).toEqual([]);
   });
 
+  // `blocks.sections` is the one field that reaches other sections than
+  // ALLOWED, and only as a stub (plan section 12; 0.29.0 cut them from the
+  // request only, and pi's section diff built them back whole).
+  it("blocks.sections: before_agent_start makes the options build the named sections as a stub", async () => {
+    sidecar(stored("test/cheap", { blocks: { sections: ["docs", "tools"] } }));
+    await loadProfiles();
+    const options: { sections?: Record<string, string> } & ReturnType<typeof runOptions> =
+      runOptions();
+    applyProfileToRun(fakePi([...BASE]).pi, options, CHEAP, () => {});
+    expect(options.sections).toEqual({ docs: " ", tools: " " });
+    expect(await changedKeys(untouched(), options)).toEqual(["docs", "tools"]);
+  });
+
   it("the same profile renders the same prompt on every run", async () => {
     sidecar(stored("test/cheap", { appendSystem: "Be terse.", skills: { hide: ["android"] } }));
     await loadProfiles();
