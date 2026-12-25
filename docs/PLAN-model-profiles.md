@@ -39,6 +39,7 @@ Every field is optional.
 | `skills` | `{ show, hide }`, globs on skill names | 20 × 200 each |
 | `tools` | `{ allow, deny }`, globs on tool names | 20 × 200 each |
 | `mcp` | `{ enable, disable }`, server names | 20 × 200 each |
+| `blocks` | `{ sections, messages }`, section tag names and `customType` globs | 20 × 200 each |
 | `thinkingLevel` | `off` … `max` (7 values) | |
 
 - **Stored with the fields:** `key`, `source` (`"tool"`, stamped server-side),
@@ -164,6 +165,8 @@ included). The brief quotes 781 and 169 for the two tools. This script printed
 | `model_profile` | 0 | 549 | **560** |
 | Total | 885 | 1434 | |
 
+With `blocks` (section 12): `model_profile` 636, ceiling **650**.
+
 - **Where it goes:** description 66, field descriptions 126, JSON structure 342.
 - **The declared caps cost 60 tokens** (541 with both caps, 481 with bare
   lists, measured). They stay, as in `harness_mutate`: a declared cap is a
@@ -208,3 +211,53 @@ Open:
    2026-12-24 with a scratch script and the method of section 10: 545 tokens
    with one description per list, 591 with the group text repeated, against
    549 for the nested shape.
+
+## 12. `blocks`: prompt blocks a profile leaves out
+
+Status: **data model done, application open** (branch `work/profile-blocks`,
+2026-12-25).
+
+- **`blocks.sections`**: tag names of system prompt sections to hide
+  (`project_context`, `addendum`, `docs`, a custom section).
+- **`blocks.messages`**: globs on `customType` of custom messages to hide
+  (`context-engine-bootstrap`).
+- **Rules**: both lists follow the rule of every list (20 entries, 200
+  characters). An empty list is dropped.
+- **Helpers** (`src/profiles.ts`): `stripSectionBlocks(text, names)` and
+  `withoutMessages(messages, patterns)`.
+- **Cost**: `model_profile` 636 tokens (549 at a6efb06), total 1521. Ceiling
+  raised from 560 to **650**.
+
+**Facts in Pi 1.11.0** (verified 2026-12-25):
+
+- **Sections**: `preamble` (untagged), `tools`, `rules`, `docs`, `addendum`,
+  `project_context`, `skills`, `model`, `cwd`, then the custom ones. Each is
+  wrapped in a tag of its name (`dist/core/system-prompt.js`, L73).
+- **A returned `systemPrompt` forces the prompt** (`extensions/runner.js`,
+  L1164). Structured edits of a LATER handler no longer reach the model.
+- **Order is per extension, then per registration.** `pi.on` appends to the
+  list of its own extension (`extensions/loader.js`, L226). The runner walks
+  the extensions in load order (`runner.js`, L88 and L1145). A handler
+  registered at `session_start` runs after the earlier handlers of the SAME
+  extension, and before every handler of an extension loaded later.
+- **`context`**: a handler may return a changed list (`runner.js`, L1027). A
+  custom message carries `customType`.
+
+**pi-context-engine** (package 13, the harness is 8): its `before_agent_start`
+(`extension.js`, L886) adds the section
+`context_search_guidelines` (`guidance.js`, L25 and L44) and a message with
+`customType` `context-engine-bootstrap` (`bootstrap-reinject.js`, L15). Its
+`context` handler (`extension.js`, L938; `bootstrap-reinject.js`, L81) adds
+that message again.
+
+**Consequence.** A harness handler registered at `session_start` runs BEFORE
+the context-engine handlers. Its forced prompt then drops every structured
+addition of that extension, named in the profile or not. A harness `context`
+handler runs before the re-injection.
+
+**Proposal (needs a decision).** Apply both halves in `context_with_system`,
+the hook the harness already owns. It runs after every `context` handler.
+pi-context-engine registers none. Check first: the shape of the leading
+system message there (`content` or `sections`).
+
+Not built: the application, its runtime tests, README, CHANGELOG.
