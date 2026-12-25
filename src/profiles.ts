@@ -23,8 +23,11 @@
 // wins: more literal characters, then the longer pattern, then the lexical
 // order (so the result never depends on file order).
 //
-// WHY A PROFILE NEVER REMOVES model_profile: it is the only write surface. An
-// allow list that forgot it would lock the model out of its own profile.
+// RULES FOR model_profile (plan section 12): the tool is active only under a
+// matching profile (rule 1), and that profile may remove it with `tools.allow`
+// or `tools.deny` (rule 2). The tool list of a profile is the owner's choice;
+// the human keeps two surfaces no profile touches: the sidecar file and
+// `/harness profiles put|delete`.
 
 import {
   MAX_PROFILE_APPEND_CHARS,
@@ -421,10 +424,12 @@ export function mcpToolPrefix(server: string): string {
  * The tools that stay active from the `candidates` (the unprofiled active
  * set). Without a profile one tool stays out: `model_profile` is active only
  * under a matching profile (plan section 12, rule 1). Under a profile, in
- * order: `model_profile` always stays; an `allow` list keeps only its matches;
- * a `deny` list drops its matches; an `mcp.disable` entry drops every tool of
- * that server. The order of the candidates is kept (Pi treats the active tools
- * as a set and keeps the order of the ones that stay). Pure.
+ * order: an `allow` list keeps only its matches; a `deny` list drops its
+ * matches; an `mcp.disable` entry drops every tool of that server. The lists
+ * treat `model_profile` like any other tool, so a profile may remove it
+ * (rule 2); `mcp.disable` cannot, as it names servers. The order of the
+ * candidates is kept (Pi treats the active tools as a set and keeps the order
+ * of the ones that stay). Pure.
  */
 export function planTools(
   candidates: readonly string[],
@@ -437,7 +442,6 @@ export function planTools(
   const deny = profile.tools?.deny;
   const disabled = profile.mcp?.disable ?? [];
   return candidates.filter((name) => {
-    if (name === MODEL_PROFILE_TOOL) return true;
     if (allow !== undefined && !matchesAny(allow, name)) return false;
     if (matchesAny(deny, name)) return false;
     return !disabled.some((server) => name.startsWith(mcpToolPrefix(server)));

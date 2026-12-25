@@ -6,7 +6,8 @@
 //
 // Every rule pinned here is one a model meets through `model_profile`: a
 // rejection names the field, an unchanged store rewrites a byte-identical file,
-// and no profile can lock the model out of its own profile tool.
+// and the profile tool follows the same two rules as every other tool (plan
+// section 12).
 
 import { describe, expect, it } from "vitest";
 import { Type } from "typebox";
@@ -608,28 +609,47 @@ describe("planTools: what stays active under a profile", () => {
   it("allow keeps only its matches, in the candidates' order", () => {
     expect(plan({ tools: { allow: ["mcp__fs__*", "read"] } })).toEqual([
       "read",
-      MODEL_PROFILE_TOOL,
       "mcp__fs__read",
       "mcp__fs__write",
     ]);
+    // named (exactly or by glob), it is a match like any other
+    expect(plan({ tools: { allow: ["read", "model_*"] } })).toEqual(["read", MODEL_PROFILE_TOOL]);
+    expect(plan({ tools: { allow: ["read", MODEL_PROFILE_TOOL] } })).toEqual([
+      "read",
+      MODEL_PROFILE_TOOL,
+    ]);
   });
 
-  it("model_profile survives every list: it is the only write surface", () => {
-    // an allow list that forgot it ...
-    expect(plan({ tools: { allow: ["read"] } })).toEqual(["read", MODEL_PROFILE_TOOL]);
-    // ... a deny list that names it (or everything) ...
+  it("rule 2: a profile may remove model_profile with tools.allow or tools.deny", () => {
+    // an allow list that does not name it leaves it out ...
+    expect(plan({ tools: { allow: ["read"] } })).toEqual(["read"]);
+    expect(plan({ tools: { allow: [] } })).toEqual([]);
+    // ... a deny list that names it, by glob or as everything ...
     expect(plan({ tools: { deny: [MODEL_PROFILE_TOOL, "mcp__*"] } })).toEqual([
       "read",
       "write",
       "edit",
-      MODEL_PROFILE_TOOL,
     ]);
-    expect(plan({ tools: { deny: ["*"] } })).toEqual([MODEL_PROFILE_TOOL]);
-    // ... and an mcp.disable entry of the same name
+    expect(plan({ tools: { deny: ["model_*"] } })).toEqual([
+      "read",
+      "write",
+      "edit",
+      "mcp__fs__read",
+      "mcp__fs__write",
+      "mcp__git__status",
+    ]);
+    expect(plan({ tools: { deny: ["*"] } })).toEqual([]);
+    // ... and both at once: allow keeps it, deny takes it back
+    expect(plan({ tools: { allow: ["read", "model_*"], deny: [MODEL_PROFILE_TOOL] } })).toEqual([
+      "read",
+    ]);
+  });
+
+  it("mcp.disable cannot remove model_profile: it names servers, not tools", () => {
     expect(plan({ tools: { allow: ["read"] }, mcp: { disable: [MODEL_PROFILE_TOOL] } })).toEqual([
       "read",
-      MODEL_PROFILE_TOOL,
     ]);
+    expect(plan({ mcp: { disable: [MODEL_PROFILE_TOOL] } })).toEqual(candidates);
   });
 
   it("deny drops its matches and keeps the order of the rest", () => {
@@ -667,9 +687,12 @@ describe("planTools: what stays active under a profile", () => {
   });
 
   it("allow, deny and mcp.disable compose", () => {
+    const lists = { allow: ["read", "mcp__*"], deny: ["mcp__git__*"] };
+    // rule 2: the allow list keeps model_profile only when it names it
+    expect(plan({ tools: lists, mcp: { disable: ["fs"] } })).toEqual(["read"]);
     expect(
       plan({
-        tools: { allow: ["read", "mcp__*"], deny: ["mcp__git__*"] },
+        tools: { ...lists, allow: [...lists.allow, MODEL_PROFILE_TOOL] },
         mcp: { disable: ["fs"] },
       }),
     ).toEqual(["read", MODEL_PROFILE_TOOL]);

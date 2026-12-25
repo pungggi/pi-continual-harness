@@ -322,6 +322,46 @@ describe("apply at session_start", () => {
     expect(notifications).toEqual([]);
   });
 
+  it("rule 2: a profile with tools.allow = ['read'] hides model_profile too; the human surfaces stay", async () => {
+    sidecar(stored("test/cheap", { tools: { allow: ["read"] } }));
+    const f = fakePi([...BASE]);
+    await startCtx(CHEAP).start(f.pi);
+    expect(f.setTools).toEqual([["read"]]);
+    const applied = { removedTools: ["bash", "edit", "write", MODEL_PROFILE_TOOL] };
+    expect(f.entries).toEqual([entry(applied)]);
+    expect(getAppliedRemovals()).toEqual(applied);
+
+    // Human surface 1: the sidecar file still holds the profile, as written.
+    expect(readSidecar().profiles.map((p) => p.key)).toEqual(["test/cheap"]);
+
+    // Human surface 2: `/harness profiles` still shows it, as the one in
+    // effect and with every tool it removed, the profile tool included.
+    const { ctx, notifications } = commandCtx();
+    await runHarnessCommand(f.pi, "profiles", ctx);
+    expect(notifications).toEqual([
+      {
+        level: "info",
+        msg: [
+          `1 model profile(s) in ${path}:`,
+          "test/cheap (tool, updated 1970-01-01T00:00:00.002Z) tools.allow read",
+          "Active model: test/cheap. Effective profile: test/cheap.",
+          "Applied now: tools removed bash, edit, write, model_profile.",
+          "Change a profile with the model_profile tool; it applies at the next run or model switch.",
+        ].join("\n"),
+      },
+    ]);
+
+    // The write path needs no active tool: a delete through the sidecar
+    // gives the recorded tools back at the next run, but model_profile: the
+    // model has no profile now (rule 1).
+    expect(await deleteProfile("test/cheap")).toBe(true);
+    expect(readSidecar().profiles).toEqual([]);
+    const options = { ...runOptions(), selectedTools: ["read"] }; // what Pi hands now
+    applyProfileToRun(f.pi, options, CHEAP, () => {});
+    expect(options.selectedTools).toEqual([...UNPROFILED]);
+    expect(f.entries).toEqual([entry(applied), entry({ removedTools: [MODEL_PROFILE_TOOL] })]);
+  });
+
   it("warns once when the sidecar is unusable: no profile applies, and model_profile leaves as for any model without one", async () => {
     writeFileSync(path, "{ not json", "utf8");
     const f = fakePi([...BASE]);
@@ -354,7 +394,8 @@ describe("apply at session_start", () => {
 
 describe("tool application and restoration on model switch", () => {
   it("a model without a profile gets the recorded tools back but model_profile; the profile, tool included, applies again on the way back", async () => {
-    sidecar(stored("test/cheap", { tools: { allow: ["read", "bash"] } }));
+    // rule 2: an allow list keeps model_profile only when it names it
+    sidecar(stored("test/cheap", { tools: { allow: ["read", "bash", MODEL_PROFILE_TOOL] } }));
     const f = fakePi([...BASE, ...LEGACY]);
     await startCtx(CHEAP).start(f.pi);
     const removed = ["edit", "write", ...LEGACY];

@@ -654,8 +654,13 @@ next run on. The other actions are `list`, `get` and `delete`.
   `tools` (`allow`, `deny`), `mcp` (`disable`) and `thinkingLevel`. `show` and
   `allow` keep only matches; `hide` and `deny` drop matches. Each list holds
   at most 20 entries of 200 characters.
-- **`model_profile` stays active under every profile**, so an `allow` list
-  never locks the model out of its only way to change or delete a profile.
+- **`model_profile` is active only under a matching profile.** A model
+  without a profile does not get the tool, and a profile's `tools.allow` and
+  `tools.deny` may remove it like any other tool. Why: a profile owns its tool
+  list, and the tool's declaration costs tokens on every request.
+- **The human keeps two surfaces** that no profile touches: the sidecar file
+  and `/harness profiles put` / `delete` (below). They give a profile to a
+  model that has no `model_profile` tool to write one with.
 - **Storage**: one file, `~/.pi/agent/harness-state.profiles.json`. The scope
   is the machine, not the project.
 - **Not covered by `/tree`.** Profiles live in that file, not in the session

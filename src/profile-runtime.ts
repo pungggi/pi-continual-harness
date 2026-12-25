@@ -391,7 +391,8 @@ function softly(notify: (message: string) => void, run: () => void): void {
 
 /** Apply the profile of `model` through `pi.setActiveTools` (session_start
  *  and model_select). A model without a profile gets the recorded tools back
- *  and loses `model_profile`; one with a profile keeps it or gets it back. */
+ *  and loses `model_profile`; one with a profile gets what the profile
+ *  leaves, `model_profile` included or not (plan section 12). */
 async function syncThroughPi(
   pi: ExtensionAPI,
   model: ModelLike | undefined,
