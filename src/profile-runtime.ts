@@ -215,14 +215,32 @@ function serialized<T>(run: () => Promise<T>): Promise<T> {
   return result;
 }
 
+/** A put or a delete over an unusable sidecar (see `loadProblem`). The
+ *  write would rebuild the file from what could be read, and every profile
+ *  the read lost would be gone with it. The message names the problem. */
+export class ProfilesFileUnusableError extends Error {
+  constructor(readonly problem: string) {
+    super(`the profile file could not be read, nothing changed: ${problem} Fix the file first.`);
+    this.name = "ProfilesFileUnusableError";
+  }
+}
+
+/** Refuse a write while the sidecar is unusable: nothing is written until
+ *  the file is fixed. */
+function refuseWhenUnusable(): void {
+  if (loadProblem !== undefined) throw new ProfilesFileUnusableError(loadProblem);
+}
+
 /** Store (replace) the profile of `key`. The memory follows only after the
- *  file holds it, so a failed write leaves both unchanged. */
+ *  file holds it, so a failed write leaves both unchanged. Refuses with
+ *  `ProfilesFileUnusableError` while the sidecar is unusable. */
 export async function putProfile(
   key: string,
   fields: ProfileFields,
   now = Date.now(),
 ): Promise<ModelProfile> {
   await ensureLoaded();
+  refuseWhenUnusable();
   return serialized(async () => {
     const index = profiles.findIndex((p) => p.key === key);
     const next: ModelProfile = {
@@ -241,9 +259,11 @@ export async function putProfile(
   });
 }
 
-/** Remove the profile of `key`. False when there is none (nothing is written). */
+/** Remove the profile of `key`. False when there is none (nothing is written).
+ *  Refuses with `ProfilesFileUnusableError` while the sidecar is unusable. */
 export async function deleteProfile(key: string): Promise<boolean> {
   await ensureLoaded();
+  refuseWhenUnusable();
   return serialized(async () => {
     const list = profiles.filter((p) => p.key !== key);
     if (list.length === profiles.length) return false;
@@ -550,11 +570,13 @@ export async function executeModelProfile(
       }
     }
   } catch (err) {
-    const message = (err as Error).message;
-    return toolResult(
-      { error: message },
-      `model_profile: the profile file could not be written, nothing changed: ${message}`,
-    );
+    // A refused write over an unusable sidecar carries its own text: the
+    // file is the problem, not the write.
+    const message =
+      err instanceof ProfilesFileUnusableError
+        ? err.message
+        : `the profile file could not be written, nothing changed: ${(err as Error).message}`;
+    return toolResult({ error: message }, `model_profile: ${message}`);
   }
 }
 

@@ -27,6 +27,7 @@ import continualHarness from "../src/entry.js";
 import { runHarnessCommand } from "../src/harness.js";
 import {
   PROFILE_ENTRY,
+  ProfilesFileUnusableError,
   applyProfileToRun,
   currentModelKey,
   deleteProfile,
@@ -875,6 +876,83 @@ describe("put, get, delete round trip on a temp sidecar", () => {
     expect(deleted).toBe(true);
     expect(keys()).toEqual(["test/cheap", "test/full"]);
     expect(readSidecar().profiles[0]?.appendSystem).toBe("Be brief.");
+  });
+});
+
+describe("a put or a delete over an unusable sidecar is refused: nothing is lost", () => {
+  // Two profiles in a file that does not parse (the trailing comma). A put
+  // would have rebuilt the file from the empty read, and both would be gone
+  // without a word.
+  const broken = `{"version":1,"profiles":[
+    {"key":"test/cheap","source":"tool","createdAt":1,"updatedAt":1,"appendSystem":"Be terse."},
+    {"key":"test/fast","source":"tool","createdAt":1,"updatedAt":1,"appendSystem":"Be quick."},
+  ]}`;
+  const problem = "it is not valid JSON. No profile applies until the file is fixed.";
+  const notice = `the profile file could not be read, nothing changed: ${problem} Fix the file first.`;
+  const refused = new RegExp(`^model_profile: ${notice.replace(/[.]/g, "\\.")}$`);
+
+  it("an unparsable file with two profiles: the put is refused and the file is unchanged", async () => {
+    writeFileSync(path, broken, "utf8");
+    const f = fakePi([...BASE]);
+    const put = await executeModelProfile(
+      { action: "put", key: "test/full", profile: { appendSystem: "Be complete." } },
+      f.pi,
+    );
+    expect(text(put)).toMatch(refused);
+    expect(put.details.result).toEqual({ error: text(put).replace("model_profile: ", "") });
+    expect(readFileSync(path, "utf8")).toBe(broken); // byte for byte
+    expect(listProfiles()).toEqual([]);
+  });
+
+  it("a delete and the slash form are refused with the same words", async () => {
+    writeFileSync(path, broken, "utf8");
+    const f = fakePi([...BASE]);
+    const removed = await executeModelProfile({ action: "delete", key: "test/cheap" }, f.pi);
+    expect(text(removed)).toMatch(refused);
+    const { ctx, notifications } = commandCtx();
+    await runHarnessCommand(f.pi, 'profiles put test/full {"appendSystem":"Be complete."}', ctx);
+    expect(notifications).toEqual([{ level: "error", msg: `/harness profiles: ${notice}` }]);
+    expect(readFileSync(path, "utf8")).toBe(broken);
+  });
+
+  it("the functions refuse with ProfilesFileUnusableError that names the problem", async () => {
+    writeFileSync(path, broken, "utf8");
+    await expect(putProfile("test/full", {})).rejects.toBeInstanceOf(ProfilesFileUnusableError);
+    await expect(putProfile("test/full", {})).rejects.toMatchObject({ problem });
+    await expect(deleteProfile("test/cheap")).rejects.toBeInstanceOf(ProfilesFileUnusableError);
+    expect(readFileSync(path, "utf8")).toBe(broken);
+    expect(readdirSync(dir)).toEqual(["harness-state.profiles.json"]); // no temp file
+  });
+
+  it("a file with a dropped entry: a put and a delete are refused, so the entry stays", async () => {
+    const raw = JSON.stringify({
+      version: 1,
+      profiles: [
+        {
+          key: "test/cheap",
+          source: "tool",
+          createdAt: 1,
+          updatedAt: 1,
+          appendSystem: "Be terse.",
+        },
+        { source: "tool", createdAt: 1, updatedAt: 1 }, // no key: dropped at the read
+        { key: "test/fast", source: "tool", createdAt: 1, updatedAt: 1, appendSystem: "Be quick." },
+      ],
+    });
+    writeFileSync(path, raw, "utf8");
+    expect(await loadProfiles()).toEqual({
+      warning: "1 invalid profile(s) dropped. No profile applies until the file is fixed.",
+    });
+    expect(listProfiles().map((p) => p.key)).toEqual(["test/cheap", "test/fast"]);
+    const f = fakePi([...BASE]);
+    const put = await executeModelProfile({ action: "put", key: "test/full", profile: {} }, f.pi);
+    expect(text(put)).toBe(
+      "model_profile: the profile file could not be read, nothing changed: 1 invalid profile(s) dropped. " +
+        "No profile applies until the file is fixed. Fix the file first.",
+    );
+    const removed = await executeModelProfile({ action: "delete", key: "test/fast" }, f.pi);
+    expect(text(removed)).toBe(text(put));
+    expect(readFileSync(path, "utf8")).toBe(raw); // the dropped entry is still in it
   });
 });
 

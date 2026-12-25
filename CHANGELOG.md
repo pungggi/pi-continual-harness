@@ -18,6 +18,9 @@ the git tags (`git tag -l`) and the [GitHub release history](https://github.com/
   active under every profile".
 - **`/harness profiles put <key> <json>` and `/harness profiles delete <key>`**
   let the owner write a profile: same validation as the tool, source `tool`.
+- **A put or a delete is refused while the profiles file is unusable** (not
+  valid JSON, unreadable, or with a dropped entry). Before, the write rebuilt
+  the file from what could be read, and the other profiles were lost.
 
 ### Added
 
