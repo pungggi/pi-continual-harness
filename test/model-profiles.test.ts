@@ -35,6 +35,7 @@ import {
   summarizeProfile,
   validateProfileParams,
   withoutMessages,
+  withoutSections,
   type ModelProfile,
   type ProfileFields,
   type ProfileRequest,
@@ -766,7 +767,7 @@ describe("planTools: what stays active under a profile", () => {
   });
 });
 
-describe("prompt patch: only appendSystemPrompt, contextFiles and skills", () => {
+describe("prompt patch: only appendSystemPrompt, contextFiles, skills and sections", () => {
   const terse = stored("zai/*", { appendSystem: "Be terse." });
   const block = profileAddendum(terse);
 
@@ -1156,5 +1157,177 @@ describe("blocks: what a profile leaves out of the model context (plan section 1
     expect(messages).toHaveLength(4); // the input is not modified
     expect(withoutMessages(messages, [])).toEqual(messages);
     expect(withoutMessages(messages, undefined)).toEqual(messages);
+  });
+
+  // ---- the structured half: what the options build ---------------------------
+
+  /** The slice of Pi's dist/core/system-prompt.js this file uses. Neither
+   *  function is an export of the pi package (its `exports` maps only `.` and
+   *  `./rpc-entry`), so the test deep-imports the dist file, as
+   *  test/model-profiles-runtime.test.ts does. */
+  interface PromptOracle {
+    buildSystemPromptSections(input: object): Record<string, string>;
+    diffSystemPromptSections(
+      previous: Record<string, string | null>,
+      current: Record<string, string>,
+    ): Record<string, string | null> | undefined;
+  }
+  let oracle: Promise<PromptOracle> | undefined;
+  function promptOracle(): Promise<PromptOracle> {
+    oracle ??= import(
+      new URL(
+        "../node_modules/@earendil-works/pi-coding-agent/dist/core/system-prompt.js",
+        import.meta.url,
+      ).href
+    ) as Promise<PromptOracle>;
+    return oracle;
+  }
+
+  /** One run's prompt options with all pi needs to build a section but the
+   *  model: APPEND_SYSTEM.md as the append text, one context file, one skill.
+   *  No custom sections: a test adds them where they matter. */
+  interface PiOptions {
+    appendSystemPrompt: string;
+    contextFiles: { path: string; content: string }[];
+    skills: { name: string; description: string; filePath: string }[];
+    selectedTools: string[];
+    cwd: string;
+    toolSnippets: Record<string, string>;
+    sections?: Record<string, string>;
+  }
+  function piOptions(): PiOptions {
+    return {
+      appendSystemPrompt: "APPEND_SYSTEM text",
+      contextFiles: [{ path: "/p/AGENTS.md", content: "L1" }],
+      skills: [{ name: "svelte5", description: "s", filePath: "/skills/svelte5/SKILL.md" }],
+      selectedTools: ["read", "bash"],
+      cwd: "/p",
+      toolSnippets: { read: "r", bash: "b" },
+    };
+  }
+
+  /** What the `context_with_system` hook leaves of the sections `built`: the
+   *  blocked names cut from the leading system message. */
+  function afterHook(
+    built: Record<string, string>,
+    names: string[],
+  ): Record<string, string | null> {
+    const cut = withoutSections([{ role: "system", content: "", sections: built }], names);
+    return cut[0]?.sections ?? {};
+  }
+
+  /** One built section; fails the test when pi built none. */
+  function section(built: Record<string, string>, name: string): string {
+    const text = built[name];
+    if (text === undefined) throw new Error(`pi built no "${name}" section: ${Object.keys(built)}`);
+    return text;
+  }
+
+  it("a blocked section is built as a stub: docs, and `sections` is created", async () => {
+    const o = await promptOracle();
+    expect(section(o.buildSystemPromptSections(piOptions()), "docs")).toContain("Pi documentation");
+    const options = piOptions();
+    expect(patchPromptOptions(options, stored("zai/*", { blocks: { sections: ["docs"] } }))).toBe(
+      true,
+    );
+    expect(options.sections).toEqual({ docs: " " });
+    const docs = section(o.buildSystemPromptSections(options), "docs");
+    expect(docs.length).toBeLessThanOrEqual(20);
+    expect(docs).toBe(block("docs", " "));
+  });
+
+  it("a blocked addendum keeps the profile's rules and drops APPEND_SYSTEM.md", async () => {
+    const o = await promptOracle();
+    const options = piOptions();
+    const profile = stored("zai/*", {
+      appendSystem: "Be terse.",
+      blocks: { sections: ["addendum"] },
+    });
+    expect(patchPromptOptions(options, profile)).toBe(true);
+    // the owner text left with the addendum: the profile text stands alone
+    expect(options.appendSystemPrompt).toBe(profileAddendum(profile));
+    const addendum = section(o.buildSystemPromptSections(options), "addendum");
+    expect(addendum).toContain("Be terse.");
+    expect(addendum).not.toContain("APPEND_SYSTEM text");
+    // a profile without its own text: the addendum is the stub, as any section
+    const bare = piOptions();
+    patchPromptOptions(bare, stored("zai/*", { blocks: { sections: ["addendum"] } }));
+    expect(section(o.buildSystemPromptSections(bare), "addendum")).toBe(block("addendum", " "));
+  });
+
+  it("a custom section is overridden too: the named one only, in a copy", async () => {
+    const o = await promptOracle();
+    const own = { context_search_guidelines: "`context_search` searches.", extra: "E" };
+    const options = { ...piOptions(), sections: { ...own } };
+    patchPromptOptions(
+      options,
+      stored("zai/*", { blocks: { sections: ["context_search_guidelines"] } }),
+    );
+    const built = o.buildSystemPromptSections(options);
+    expect(section(built, "context_search_guidelines")).toBe(
+      block("context_search_guidelines", " "),
+    );
+    expect(section(built, "extra")).toBe(block("extra", "E"));
+    expect(own.context_search_guidelines).toBe("`context_search` searches."); // not the input
+  });
+
+  it("the preamble is never overridden, not even when a caller hands it in", async () => {
+    const o = await promptOracle();
+    const options = piOptions();
+    const before = section(o.buildSystemPromptSections(options), "preamble");
+    // the validator rejects it; this is the second door
+    expect(
+      patchPromptOptions(options, stored("zai/*", { blocks: { sections: ["preamble"] } })),
+    ).toBe(false);
+    expect(options.sections).toBeUndefined(); // pi throws on `preamble` as a custom section
+    expect(section(o.buildSystemPromptSections(options), "preamble")).toBe(before);
+  });
+
+  it("REGRESSION 0.29.0: pi's section diff after the hook brings a blocked section back only as the stub", async () => {
+    const o = await promptOracle();
+    const names = [
+      "docs",
+      "tools",
+      "rules",
+      "addendum",
+      "project_context",
+      "context_search_guidelines",
+    ];
+    const all = (): PiOptions => ({
+      ...piOptions(),
+      sections: { context_search_guidelines: "`context_search` searches." },
+    });
+    const options = all();
+    patchPromptOptions(options, stored("zai/*", { blocks: { sections: names } }));
+    // What pi does once every context hook has run (dist/core/agent-session.js,
+    // prepareNextTurnWithContext → _preparePromptAndToolLoadout): it diffs the
+    // sections the transcript carries against the ones the options build, and
+    // sends each difference as an update system message. The hook has cut the
+    // blocked names, so each one is in the diff: it may come back only as the
+    // stub, never with the content the profile hides.
+    const built = o.buildSystemPromptSections(options);
+    const patch = o.diffSystemPromptSections(afterHook(built, names), built) ?? {};
+    for (const name of names) {
+      expect(patch[name], name).toBe(block(name, " "));
+    }
+    // With rules of its own, the profile keeps them in the addendum: they come
+    // back, APPEND_SYSTEM.md does not.
+    const ruled = all();
+    patchPromptOptions(
+      ruled,
+      stored("zai/*", { appendSystem: "Be terse.", blocks: { sections: names } }),
+    );
+    const withRules = o.buildSystemPromptSections(ruled);
+    const rulesPatch = o.diffSystemPromptSections(afterHook(withRules, names), withRules) ?? {};
+    expect(rulesPatch.addendum).toContain("Be terse.");
+    expect(rulesPatch.addendum).not.toContain("APPEND_SYSTEM text");
+    // Unpatched options, the 0.29.0 behavior: the same diff sent every real
+    // section back, whole.
+    const whole = o.buildSystemPromptSections(all());
+    const back = o.diffSystemPromptSections(afterHook(whole, names), whole) ?? {};
+    expect(Object.keys(back).sort()).toEqual([...names].sort());
+    expect(back.docs).toContain("Pi documentation");
+    expect(back.addendum).toContain("APPEND_SYSTEM text");
+    expect(back.context_search_guidelines).toContain("`context_search` searches.");
   });
 });
