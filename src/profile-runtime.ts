@@ -578,7 +578,7 @@ export async function renderProfilesReport(): Promise<string> {
   );
   if (loadProblem) lines.push(`Warning: ${profilesPath} ${loadProblem}`);
   lines.push(
-    "Change a profile with the model_profile tool; it applies at the next run or model switch.",
+    "Change a profile with the model_profile tool or /harness profiles put|delete; it applies at the next run or model switch.",
   );
   return lines.join("\n");
 }

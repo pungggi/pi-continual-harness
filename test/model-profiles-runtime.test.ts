@@ -346,7 +346,7 @@ describe("apply at session_start", () => {
           "test/cheap (tool, updated 1970-01-01T00:00:00.002Z) tools.allow read",
           "Active model: test/cheap. Effective profile: test/cheap.",
           "Applied now: tools removed bash, edit, write, model_profile.",
-          "Change a profile with the model_profile tool; it applies at the next run or model switch.",
+          "Change a profile with the model_profile tool or /harness profiles put|delete; it applies at the next run or model switch.",
         ].join("\n"),
       },
     ]);
@@ -930,7 +930,7 @@ describe("/harness profiles lists", () => {
           "test/cheap (tool, updated 1970-01-01T00:00:00.002Z) appendSystem 9 chars; tools.deny write",
           "Active model: test/cheap. Effective profile: test/cheap.",
           "Applied now: tools removed write.",
-          "Change a profile with the model_profile tool; it applies at the next run or model switch.",
+          "Change a profile with the model_profile tool or /harness profiles put|delete; it applies at the next run or model switch.",
         ].join("\n"),
       },
     ]);
@@ -946,6 +946,115 @@ describe("/harness profiles lists", () => {
     expect(msg).toContain(`Warning: ${path} it is not an object with a "profiles" array.`);
     expect(msg).toContain("Active model: none known yet.");
     expect(msg).toContain("Applied now: no tool removed.");
+  });
+});
+
+describe("/harness profiles put and delete: the human write form (plan section 12, rule 2)", () => {
+  const usage = expect.stringContaining("/harness profiles put <key> <json>");
+
+  it("stores a first profile for a model that has no tool to write one with, stamped source tool", async () => {
+    const f = fakePi([...BASE]);
+    await startCtx(CHEAP).start(f.pi); // rule 1: no profile, so no model_profile tool
+    expect(f.state.active).toEqual([...UNPROFILED]);
+    const { ctx, notifications } = commandCtx();
+    // JSON with spaces inside a string: the raw text is parsed, not the token split
+    await runHarnessCommand(
+      f.pi,
+      'profiles put test/cheap {"appendSystem":"Be  terse.","tools":{"allow":["read","bash","nope"]}}',
+      ctx,
+    );
+    expect(notifications).toEqual([
+      {
+        level: "info",
+        msg: expect.stringContaining(
+          'Stored the profile of "test/cheap". It applies at the next run or model switch.',
+        ),
+      },
+    ]);
+    expect(notifications[0]?.msg).toContain(
+      'No effect: tools.allow "nope": matches no registered tool',
+    ); // the tool's notes, as the model would get them
+    expect(readSidecar().profiles).toEqual([
+      expect.objectContaining({
+        key: "test/cheap",
+        source: "tool", // older harness versions keep reading it
+        appendSystem: "Be  terse.",
+        tools: { allow: ["read", "bash", "nope"] },
+      }),
+    ]);
+
+    // The next run applies it, and rule 2 holds: the allow list hides the tool.
+    const options = { ...runOptions(), selectedTools: [...UNPROFILED] }; // what Pi hands now
+    applyProfileToRun(f.pi, options, CHEAP, () => {});
+    expect(options.selectedTools).toEqual(["read", "bash"]);
+    expect(options.appendSystemPrompt).toContain("Be  terse.");
+
+    // The model has no tool now: the owner still deletes, and the run is clean again.
+    const second = commandCtx();
+    await runHarnessCommand(f.pi, "profiles delete test/cheap", second.ctx);
+    expect(second.notifications).toEqual([
+      {
+        level: "info",
+        msg: 'Deleted the profile of "test/cheap". It applies at the next run or model switch.',
+      },
+    ]);
+    expect(readSidecar().profiles).toEqual([]);
+    const again = { ...runOptions(), selectedTools: ["read", "bash"] };
+    applyProfileToRun(f.pi, again, CHEAP, () => {});
+    expect(again.selectedTools).toEqual([...UNPROFILED]);
+    expect(again.appendSystemPrompt).toBe("OWNER TEXT");
+  });
+
+  it("the same validation as the tool: a typo, bad JSON or a stray token is an error and writes nothing", async () => {
+    const f = fakePi([...BASE]);
+    const answer = async (args: string): Promise<Notification | undefined> => {
+      const { ctx, notifications } = commandCtx();
+      await runHarnessCommand(f.pi, args, ctx);
+      expect(notifications).toHaveLength(1);
+      return notifications[0];
+    };
+    expect(await answer('profiles put test/cheap {"tools":{"denied":["write"]}}')).toEqual({
+      level: "error",
+      msg: '/harness profiles: profile.tools: unknown field "denied"',
+    });
+    expect(await answer('profiles put test/cheap {"thinkingLevel":"often"}')).toEqual({
+      level: "error",
+      msg: expect.stringContaining("thinkingLevel must be one of"),
+    });
+    expect(await answer("profiles put test/cheap {not json")).toEqual({
+      level: "error",
+      msg: expect.stringMatching(/^\/harness profiles: the profile is not JSON: /),
+    });
+    expect(await answer("profiles put test/cheap")).toEqual({ level: "error", msg: usage });
+    expect(await answer("profiles put")).toEqual({ level: "error", msg: usage });
+    expect(await answer("profiles delete test/cheap extra")).toEqual({
+      level: "error",
+      msg: usage,
+    });
+    expect(await answer(`profiles delete ${"a".repeat(201)}`)).toEqual({
+      level: "error",
+      msg: expect.stringContaining("key is required"),
+    });
+    expect(existsSync(path)).toBe(false);
+    // a delete of a key without a profile is not an error, as for the tool
+    expect(await answer("profiles delete test/cheap")).toEqual({
+      level: "info",
+      msg: 'No profile for "test/cheap", nothing deleted.',
+    });
+  });
+
+  it("the verb may be upper case; a plain `profiles` with a stray word still meets the grammar gate", async () => {
+    const f = fakePi([...BASE]);
+    const { ctx, notifications } = commandCtx();
+    await runHarnessCommand(f.pi, "PROFILES PUT test/cheap {}", ctx);
+    expect(notifications[0]?.level).toBe("info");
+    expect(readSidecar().profiles.map((p) => p.key)).toEqual(["test/cheap"]);
+
+    const stray = commandCtx();
+    await runHarnessCommand(f.pi, "profiles list", stray.ctx);
+    expect(stray.notifications).toHaveLength(1);
+    expect(stray.notifications[0]?.msg).toContain("profiles");
+    expect(stray.notifications[0]?.msg).not.toContain("Effective profile"); // not the listing
   });
 });
 

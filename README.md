@@ -664,13 +664,23 @@ next run on. The other actions are `list`, `get` and `delete`.
 - **Storage**: one file, `~/.pi/agent/harness-state.profiles.json`. The scope
   is the machine, not the project.
 - **Not covered by `/tree`.** Profiles live in that file, not in the session
-  tree. To undo one, call `model_profile` with `action: "delete"`.
+  tree. To undo one, call `model_profile` with `action: "delete"` or run
+  `/harness profiles delete <key>`.
 - **Loaded once per session.** A profile written in another session applies
   after the next session start.
 - **A broken file never stops a session**: only the valid entries apply, and
   the session gets one warning line.
 - **`/harness profiles`** lists every profile, the effective one for the
-  active model, and what is applied now. The command changes nothing.
+  active model, and what is applied now.
+- **`/harness profiles put <key> <json>`** stores the profile of a key.
+  **`/harness profiles delete <key>`** deletes it. Both take the same
+  validation as the tool, and both write with source `tool`. Why: a model
+  without a matching profile has no `model_profile` tool, so the owner
+  writes its first profile. Example:
+
+  ```text
+  /harness profiles put strata/* {"tools":{"deny":["bash","write"]}}
+  ```
 
 Limits in Pi:
 
