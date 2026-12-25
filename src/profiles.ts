@@ -507,7 +507,16 @@ export interface PromptOptionsLike<
   contextFiles: F[];
   skills: S[];
   selectedTools: string[];
+  /** pi's custom sections, by tag name. A truthy text REPLACES the core
+   *  section of that name (`dist/core/system-prompt.js`,
+   *  buildSystemPromptSections): the lever of `blocks.sections`. */
+  sections?: Record<string, string>;
 }
+
+/** What a blocked section is replaced with. It must be truthy:
+ *  buildSystemPromptSections ignores an empty custom section, so the core
+ *  section would stay. Pi wraps it as `<name>\n \n</name>`. */
+const NEUTRALIZED_SECTION = " ";
 
 /** The text a profile's `appendSystem` adds to the prompt: the model's text
  *  inside an origin tag, so the model (and the owner reading the transcript)
@@ -525,9 +534,10 @@ function baseName(path: string): string {
 /**
  * Apply the prompt half of a profile to one run's `options` (Pi hands
  * before_agent_start a fresh copy per run, so this never accumulates). Only
- * `appendSystemPrompt`, `contextFiles` and `skills` are touched, and nothing
- * is touched without a profile or without the matching field: a model without
- * a profile gets a byte-identical prompt. Returns whether anything changed.
+ * `appendSystemPrompt`, `contextFiles`, `skills` and `sections` are touched,
+ * and nothing is touched without a profile or without the matching field: a
+ * model without a profile gets a byte-identical prompt. Returns whether
+ * anything changed.
  */
 export function patchPromptOptions<
   S extends { name: string },
@@ -561,7 +571,48 @@ export function patchPromptOptions<
       changed = true;
     }
   }
+  if (blockSections(options, profile)) changed = true;
   return changed;
+}
+
+/**
+ * The structured half of `blocks.sections`: every blocked section is
+ * neutralized in the options, not only cut from the request by
+ * `context_with_system`. Why both: after the context hooks, pi diffs the
+ * sections the transcript carries against the ones the options build
+ * (`dist/core/agent-session.js`, prepareNextTurnWithContext →
+ * _preparePromptAndToolLoadout) and sends each difference as an update system
+ * message. A section that the hook cut but the options still build therefore
+ * came back into the same request (0.29.0: `blocks.sections` hid nothing).
+ * With the options building a stub, the diff can bring back only the stub.
+ *
+ * The addendum is the append text, so a blocked addendum keeps only the
+ * profile's own rules and drops APPEND_SYSTEM.md. The preamble is never
+ * touched: it has no tag, and pi rejects it as a custom section. Returns
+ * whether anything changed.
+ */
+function blockSections<S extends { name: string }, F extends { path: string; content: string }>(
+  options: PromptOptionsLike<S, F>,
+  profile: ModelProfile,
+): boolean {
+  const names = profile.blocks?.sections;
+  if (names === undefined) return false;
+  // A copy, like the filtered lists above: the caller's record stays as it was.
+  const sections = { ...options.sections };
+  let replaced = false;
+  let addendum = false;
+  for (const name of names) {
+    if (name === "addendum") {
+      options.appendSystemPrompt =
+        profile.appendSystem === undefined ? NEUTRALIZED_SECTION : profileAddendum(profile);
+      addendum = true;
+    } else if (name !== "preamble") {
+      sections[name] = NEUTRALIZED_SECTION;
+      replaced = true;
+    }
+  }
+  if (replaced) options.sections = sections;
+  return addendum || replaced;
 }
 
 // ---- hidden blocks ---------------------------------------------------------

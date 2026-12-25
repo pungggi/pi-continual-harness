@@ -459,8 +459,11 @@ export async function onModelSelect(
 /**
  * before_agent_start (inside the existing handler in inject.ts): the prompt
  * half of the profile, plus the tool re-filter. The re-filter is what makes a
- * put, a delete and a tool registered mid-run take effect at the next run. The
- * field `blocks` is applied at the next request, also inside a running run.
+ * put, a delete and a tool registered mid-run take effect at the next run.
+ * `blocks.sections` is applied here too, in the options (0.29.0 cut it from
+ * the request only, and pi's section diff built it back), and once more at
+ * each request: `blocks.messages`, and the cleanup of what earlier turns
+ * recorded, live in `context_with_system` and apply inside a running run.
  * Pi hands a fresh copy of the options per run, so nothing accumulates.
  * Without a profile only `model_profile` can leave the run's tools.
  */

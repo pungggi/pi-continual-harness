@@ -298,11 +298,15 @@ export async function handleContextWithSystem(
   // shipped default.
   const block = renderHarnessBlock(key, injection, provenance, visibilityOf(crossModel));
   // The profile's `blocks` (plan section 12): what the model of this run must
-  // not see. Applied here and not at agent start on purpose: this hook runs
-  // after every `context` handler of every extension, so a section or a
-  // message that another extension adds — or adds again — is cut from the
-  // request, whatever the extension order. Only the request changes; the
-  // transcript keeps what happened.
+  // not see. This hook runs after every `context` handler of every extension,
+  // so a section or a message that another extension adds — or adds again — is
+  // cut from the request, whatever the extension order. For sections this is
+  // the second half: the options already build a blocked section as a stub
+  // (profile-runtime.ts, applyProfileToRun; 0.29.0 built it whole and cut it
+  // only here, and pi sent it back), because pi diffs the transcript's sections
+  // against what the options build and sends every difference back as an
+  // update. The cut here cleans what earlier turns recorded. Only the
+  // request changes; the transcript keeps what happened.
   const blocks = effectiveProfile()?.blocks;
   const sections = blocks?.sections;
   const patterns = blocks?.messages;
