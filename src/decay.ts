@@ -44,7 +44,7 @@ import {
 } from "./config.js";
 import { IMPORTANCE_FLOOR, applyTrialDecay, getState, makePersist } from "./store.js";
 import { makeTurnCadence } from "./cadence.js";
-import type { HarnessItem, TrialAction, TrialDecayPlan } from "./types.js";
+import { MS_PER_DAY, type HarnessItem, type TrialAction, type TrialDecayPlan } from "./types.js";
 
 // Re-exported for convenience: the plan types live in types.ts beside the
 // item/delta types every other module shares, and the pass defaults live in
@@ -55,9 +55,6 @@ export {
   DEFAULT_TRIAL_STEP,
 } from "./config.js";
 export type { TrialAction, TrialDecayPlan };
-
-/** ms per day — the unit `afterDays` converts from. */
-const MS_PER_DAY = 86_400_000;
 
 /** True when the item has EARNED retention: cited by the agent in later
  *  trajectories (outcome loop), explicitly kept by the human, or verified by

@@ -23,6 +23,10 @@ export type ComponentKind = (typeof KIND_VALUES)[number];
  *  it is an ORDER, not an enum. */
 export const KIND_ORDER: ComponentKind[] = [...KIND_VALUES];
 
+/** Milliseconds in one day — shared by age/staleness conversions in store,
+ *  decay, and tombstones. */
+export const MS_PER_DAY = 86_400_000;
+
 /** `/harness keep|drop` importance nudge magnitude. The lifecycle classifier
  *  (corpus.ts) reads ±this value from snapshot diffs, so the bump and the
  *  classification must come from the same constant (review of the former

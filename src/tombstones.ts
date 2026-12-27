@@ -30,7 +30,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { DEDUPE_THRESHOLD, tokenOverlap } from "./similarity.js";
-import { KIND_VALUES, type ComponentKind } from "./types.js";
+import { KIND_VALUES, MS_PER_DAY, type ComponentKind } from "./types.js";
 
 /** Sidecar location: <durable dir>/harness-state.tombstones.json. */
 export const DEFAULT_TOMBSTONE_PATH = join(
@@ -52,8 +52,6 @@ export const TOMBSTONE_MAX_ENTRIES = 200;
  *  0.6 threshold needs far less than a full 8000-char item to recognize a
  *  re-learn; the cap keeps the sidecar tiny. */
 const TOMBSTONE_CONTENT_CHARS = 1000;
-
-const MS_PER_DAY = 86_400_000;
 
 /** One recorded removal. */
 export interface Tombstone {
