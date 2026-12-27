@@ -10,6 +10,8 @@ the git tags (`git tag -l`) and the [GitHub release history](https://github.com/
 
 ## [Unreleased]
 
+## [0.29.2] — 2026-12-27
+
 ### Fixed
 
 - **A model profile holds whatever the extension load order.** In 0.29.0 and
@@ -20,6 +22,11 @@ the git tags (`git tag -l`) and the [GitHub release history](https://github.com/
   options the harness patched never reached the model. The harness now patches
   the forced text with the same rules (blocked sections cut, an emptied skills
   list cut, the profile's own rules appended).
+- **One blank line before the profile rules.** Pi puts `<addendum>` (the
+  owner's `APPEND_SYSTEM.md`) last. When a profile blocks it, its separator
+  stayed at the end of the cut text and the append added a second one, so the
+  profile's rules began after two blank lines. The text is now trimmed before
+  the append.
 
 ## [0.29.1] — 2026-12-25
 
