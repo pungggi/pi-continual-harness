@@ -609,7 +609,13 @@ export function patchForcedPrompt<
   let text = stripSectionBlocks(forced, names);
   if (profile.appendSystem !== undefined) {
     const addendum = profileAddendum(profile);
-    if (!text.includes(addendum)) text = text ? `${text}\n\n${addendum}` : addendum;
+    if (!text.includes(addendum)) {
+      // pi puts `<addendum>` last, so a blocked one leaves its separator at
+      // the end of the stripped text. Cut it, or the addendum starts after
+      // two blank lines instead of one.
+      const body = text.replace(/\n+$/, "");
+      text = body ? `${body}\n\n${addendum}` : addendum;
+    }
   }
   if (text === forced) return false;
   options.forceSystemPrompt = text;

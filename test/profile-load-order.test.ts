@@ -25,7 +25,10 @@ import { registerInjection } from "../src/inject.js";
 import { resetProfiles, setProfilesPath, startProfiles } from "../src/profile-runtime.js";
 import {
   PROFILE_SOURCE_TOOL,
+  patchForcedPrompt,
+  profileAddendum,
   serializeProfilesFile,
+  stripSectionBlocks,
   type ModelProfile,
   type ProfileFields,
 } from "../src/profiles.js";
@@ -204,11 +207,20 @@ async function run(
   runtime.createContext = () => runner.createContext();
   const errors: string[] = [];
   runner.onError((e: { error: string }) => errors.push(e.error));
-  const result = await runner.emitBeforeAgentStart(
-    { type: "before_agent_start", messageType: "user", prompt: "hi" },
-    baseOptions(),
-  );
-  expect(errors).toEqual([]);
+  let result: { systemPromptOptions: Record<string, unknown> };
+  try {
+    result = await runner.emitBeforeAgentStart(
+      { type: "before_agent_start", messageType: "user", prompt: "hi" },
+      baseOptions(),
+    );
+  } catch (error) {
+    // The load order is the variable of this file: name it, or a thrown
+    // handler reads like a failure of the harness.
+    throw new Error(`emitBeforeAgentStart threw for load order [${order.join(", ")}]`, {
+      cause: error,
+    });
+  }
+  expect(errors, `handler errors for load order [${order.join(", ")}]`).toEqual([]);
   const options = result.systemPromptOptions;
   const forced = options.forceSystemPrompt as string | undefined;
   return {
@@ -251,5 +263,87 @@ describe("model profile against the extension load order", () => {
     expect(r.text).not.toContain("project_instructions");
     expect(r.text).toContain(PROFILE_APPEND);
     expect(r.tools).toEqual(ALLOWED);
+  });
+});
+
+// The flat-text half on its own. The runner tests above reach it only through
+// the `ask` path (appendSystem set, `blocks.sections` set), so the two early
+// returns, the empty-skills rule and the append spacing are pinned here.
+describe("patchForcedPrompt", () => {
+  type Options = Parameters<typeof patchForcedPrompt>[0];
+  /** A full options record: the policy reads only forceSystemPrompt and skills. */
+  function opts(forceSystemPrompt: string | undefined, skills: (typeof SKILL)[]): Options {
+    return {
+      forceSystemPrompt,
+      skills,
+      contextFiles: [],
+      appendSystemPrompt: "",
+    } as unknown as Options;
+  }
+  // pi's layout: the preamble, then the sections, `<addendum>` (the owner's
+  // APPEND_SYSTEM) last.
+  const ADDENDUM_BLOCK = "<addendum>\nOWNER APPEND SYSTEM: be terse.\n</addendum>";
+  const text = [
+    "You are a coding assistant.",
+    "<project_context>\n# Repo\n</project_context>",
+    "<skills>\n- svelte5\n</skills>",
+    ADDENDUM_BLOCK,
+  ].join("\n\n");
+  const RULES = profileAddendum(PROFILE);
+
+  it("returns false and leaves the options alone without a forced prompt", () => {
+    const options = opts(undefined, [SKILL]);
+    expect(patchForcedPrompt(options, PROFILE)).toBe(false);
+    expect(options.forceSystemPrompt).toBeUndefined();
+  });
+
+  it("cuts every blocked section and the empty skill list, then appends the profile's rules once", () => {
+    const options = opts(text, []);
+    expect(patchForcedPrompt(options, PROFILE)).toBe(true);
+    const out = options.forceSystemPrompt as string;
+    expect(out).toBe(`You are a coding assistant.\n\n${RULES}`);
+    expect(out).not.toContain("project_context");
+    expect(out).not.toContain("<skills>");
+    expect(out).not.toContain(OWNER_APPEND);
+  });
+
+  it("keeps the skill block when the profile hides no skill", () => {
+    const options = opts(text, [SKILL]);
+    expect(patchForcedPrompt(options, PROFILE)).toBe(true);
+    expect(options.forceSystemPrompt).toContain("<skills>");
+  });
+
+  it("puts ONE blank line before the rules when the cut block ended the text", () => {
+    // `<addendum>` is pi's last section. Its separator must not double with
+    // the one the append adds (the PR's first head produced four newlines).
+    const options = opts(`PREAMBLE.\n\n${ADDENDUM_BLOCK}`, []);
+    patchForcedPrompt(options, PROFILE);
+    expect(options.forceSystemPrompt).toBe(`PREAMBLE.\n\n${RULES}`);
+    expect(options.forceSystemPrompt).not.toContain("\n\n\n");
+  });
+
+  it("returns false when the forced text already follows the profile", () => {
+    const once = opts(text, []);
+    patchForcedPrompt(once, PROFILE);
+    const applied = once.forceSystemPrompt as string;
+    const again = opts(applied, []);
+    expect(patchForcedPrompt(again, PROFILE)).toBe(false);
+    expect(again.forceSystemPrompt).toBe(applied);
+  });
+
+  it("a section name that matches nothing changes nothing (idempotent strip)", () => {
+    // The guard behind the `text === forced` return: a name absent from the
+    // text must not make the two differ.
+    const bare = {
+      ...PROFILE,
+      appendSystem: undefined,
+      blocks: { sections: [] },
+    } as unknown as ModelProfile;
+    expect(stripSectionBlocks("plain text", ["skills"])).toBe("plain text");
+    const options = opts(stripSectionBlocks(text, ["not-there"]), [SKILL]);
+    const before = options.forceSystemPrompt as string;
+    expect(before).toBe(text);
+    expect(patchForcedPrompt(options, bare)).toBe(false);
+    expect(options.forceSystemPrompt).toBe(before);
   });
 });
