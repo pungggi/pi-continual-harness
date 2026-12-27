@@ -15,7 +15,6 @@ import {
   harnessListTool,
   harnessMutateTool,
   modelProfileTool,
-  KIND_VALUES,
   MAX_CHECK_CHARS,
   MAX_CONTENT_CHARS,
   MAX_DELTAS,
@@ -43,6 +42,7 @@ import {
   type AudienceTally,
 } from "./list.js";
 import { DEFAULT_CROSS_MODEL, loadConfig } from "./config.js";
+import { KIND_VALUES } from "./types.js";
 import type {
   AppliedDelta,
   ComponentKind,
