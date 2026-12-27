@@ -131,8 +131,7 @@ export function parseTombstones(raw: string): Tombstone[] {
 }
 
 /** Load the sidecar into memory (session_start). Tolerant: any error → keep
- *  whatever is in memory (usually nothing) and let the next flush rewrite a
- *  clean file. Sets `loaded` so refreshTombstones is a no-op until then. */
+ *  empty state and let the next flush rewrite a clean file. */
 export async function loadTombstones(path: string = tombstonePath): Promise<void> {
   try {
     const raw = await readFile(path, "utf8");
@@ -146,9 +145,10 @@ export async function loadTombstones(path: string = tombstonePath): Promise<void
 /** Serialize the current (pruned) list to the sidecar, atomically (same
  *  tmp+rename discipline as harness.json saves). */
 export async function flushTombstones(path: string = tombstonePath): Promise<void> {
-  const body = `${JSON.stringify({ version: 1, tombstones: pruneTombstones(tombstones) }, null, 2)}\n`;
+  const pruned = pruneTombstones(tombstones);
+  const body = `${JSON.stringify({ version: 1, tombstones: pruned }, null, 2)}\n`;
   // Reflect the prune in memory too, so the next match works on what exists.
-  tombstones = pruneTombstones(tombstones);
+  tombstones = pruned;
   await mkdir(dirname(path), { recursive: true });
   const tmp = `${path}.tmp-${randomUUID().slice(0, 8)}`;
   try {

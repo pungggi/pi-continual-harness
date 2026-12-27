@@ -73,7 +73,10 @@ export function planCheckRun(items: HarnessItem[], maxPerRun: number): HarnessIt
     .slice(0, Math.max(0, maxPerRun));
 }
 
-/** Execute one check command. Exit 0 → ok; anything else (non-zero exit,\n *  spawn error, timeout) → not ok, with a bounded detail tail. The timeout\n *  is enforced by the OS kill (child_process timeout), so a hung command\n *  cannot stall the refine. */
+/** Execute one check command. Exit 0 → ok; anything else (non-zero exit,
+ *  spawn error, timeout) → not ok, with a bounded detail tail. The timeout
+ *  is enforced by the OS kill (child_process timeout), so a hung command
+ *  cannot stall the refine. */
 export async function runOneCheck(
   cmd: string,
   cwd: string,
@@ -99,7 +102,9 @@ export async function runOneCheck(
   }
 }
 
-/** Execute a planned list, record outcomes as support (one persist), and\n *  summarize. `pi` persists via the same harness-state entries as every\n *  mutation, so check outcomes are /tree-rollback-able like the rest. */
+/** Execute a planned list, record outcomes as support (one persist), and
+ *  summarize. `pi` persists via the same harness-state entries as every
+ *  mutation, so check outcomes are /tree-rollback-able like the rest. */
 export async function runChecks(
   pi: ExtensionAPI,
   cwd: string,
@@ -134,7 +139,9 @@ export function summarizeChecks(results: CheckResult[]): string | undefined {
   return `Checks: ${parts.join(", ")}. Passing checks count as earned support; failing items are flagged in /harness status and the refine digest — fix the root cause or rewrite the item.`;
 }
 
-/** /refine hook: run due trusted checks (when `checks.enabled`), BEFORE the\n *  lessons digest is built — pass/fail lands in support counters, so the\n *  steering prompt sees fresh verdicts without any plumbing of its own. */
+/** /refine hook: run due trusted checks (when `checks.enabled`), BEFORE the
+ *  lessons digest is built — pass/fail lands in support counters, so the
+ *  steering prompt sees fresh verdicts without any plumbing of its own. */
 export async function handleRefineChecks(
   pi: ExtensionAPI,
   ctx: ExtensionContext,
@@ -153,7 +160,11 @@ export async function handleRefineChecks(
   return results;
 }
 
-/** `/harness check [id]` — the EXPLICIT runner. Runs one item's check by id\n *  (any trust class: this is a human action, so agent-authored commands are\n *  allowed and their outcomes still count as support), or every item that\n *  carries a check when no id is given. Bounded by the same timeout; ignores\n *  `checks.enabled` (an explicit command is the opt-in). */
+/** `/harness check [id]` — the EXPLICIT runner. Runs one item's check by id
+ *  (any trust class: this is a human action, so agent-authored commands are
+ *  allowed and their outcomes still count as support), or every item that
+ *  carries a check when no id is given. Bounded by the same timeout; ignores
+ *  `checks.enabled` (an explicit command is the opt-in). */
 export async function runHarnessCheck(
   pi: ExtensionAPI,
   ctx: ExtensionCommandContext,

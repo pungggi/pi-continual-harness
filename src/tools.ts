@@ -1,4 +1,4 @@
-// Model-facing tools. Two tools, kept lean for prompt economy:
+// Model-facing tools. Three tools, kept lean for prompt economy:
 //  - harness_list:  read items (optionally by kind).
 //  - harness_mutate: apply a batch of structured CRUD deltas.
 //  - model_profile:  list, get, put and delete per-model profiles.

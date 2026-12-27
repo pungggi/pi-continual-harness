@@ -32,7 +32,7 @@ export function pickHint(
   lastId?: string,
 ): { hint: StatusHint; next: number } | undefined {
   if (hints.length === 0) return undefined;
-  if (hints.length === 1) return { hint: hints[0]!, next: 1 % hints.length };
+  if (hints.length === 1) return { hint: hints[0]!, next: 0 };
   for (let step = 0; step < hints.length; step++) {
     const idx = (startAt + step) % hints.length;
     const hint = hints[idx]!;
