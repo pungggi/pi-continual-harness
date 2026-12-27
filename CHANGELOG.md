@@ -8,6 +8,19 @@ Releases are tag-driven (`vX.Y.Z`) and published by GitHub Actions via npm
 Trusted Publishing. This file begins at 0.7.0; earlier releases are recorded in
 the git tags (`git tag -l`) and the [GitHub release history](https://github.com/pungggi/pi-continual-harness/releases).
 
+## [Unreleased]
+
+### Fixed
+
+- **A model profile holds whatever the extension load order.** In 0.29.0 and
+  0.29.1 the profile changed the system prompt only when the harness was the
+  first extension. An extension loaded before it that returns `systemPrompt`
+  from `before_agent_start` (`@eko24ive/pi-ask` does) makes pi store that
+  flat text as `options.forceSystemPrompt` and send it verbatim, so the
+  options the harness patched never reached the model. The harness now patches
+  the forced text with the same rules (blocked sections cut, an emptied skills
+  list cut, the profile's own rules appended).
+
 ## [0.29.1] — 2026-12-25
 
 ### Fixed
