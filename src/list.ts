@@ -56,7 +56,7 @@ export interface ListOptions {
 }
 
 /** Default char cap for one-line previews (menu rows, notifications). */
-export const PREVIEW_LEN = 60;
+const PREVIEW_LEN = 60;
 
 /** Single-line, whitespace-flattened preview truncated to `max` chars — the
  *  shared truncation style for one-line rows (menu entries, notifications). */
@@ -103,7 +103,7 @@ export function tallyAudience(items: readonly HarnessItem[]): AudienceTally {
 
 /** `9 shared, 3 model` — the NON-ZERO classes only, so an owner with one
  *  class does not read `3 shared, 0 model`. Empty when both are zero. */
-export function audienceClasses(c: AudienceCount): string {
+function audienceClasses(c: AudienceCount): string {
   const parts: string[] = [];
   if (c.shared > 0) parts.push(`${c.shared} shared`);
   if (c.model > 0) parts.push(`${c.model} model`);

@@ -537,7 +537,7 @@ export function normalizeModelGroups(raw: unknown): ModelGroups | undefined {
  *  dropped — the map is injected verbatim into the steering prompt as KNOWN
  *  TARGETS, so a bad entry would misdirect a filing), and only an explicit
  *  boolean `false` turns the refine hint off. */
-export function normalizeIssueProposer(raw: unknown): NormalizedIssueProposer {
+function normalizeIssueProposer(raw: unknown): NormalizedIssueProposer {
   if (!isPlainObject(raw)) return { repos: {}, refineHint: true };
   const repos: Record<string, string> = {};
   if (isPlainObject(raw.repos)) {

@@ -47,7 +47,7 @@ export const PROFILE_ENTRY = "harness-profile";
 
 /** Sidecar location: <durable dir>/harness-state.profiles.json. One global
  *  file: the scope is the machine, not the project (plan section 0.4). */
-export const DEFAULT_PROFILES_PATH = join(homedir(), ".pi", "agent", "harness-state.profiles.json");
+const DEFAULT_PROFILES_PATH = join(homedir(), ".pi", "agent", "harness-state.profiles.json");
 
 /** What the active profile currently takes away. */
 export interface AppliedRemovals {
@@ -262,7 +262,7 @@ export async function deleteProfile(key: string): Promise<boolean> {
 // ---- session entry ----------------------------------------------------------
 
 /** Parse the data of a `harness-profile` entry. Undefined when it is not one. */
-export function parseAppliedEntry(data: unknown): AppliedRemovals | undefined {
+function parseAppliedEntry(data: unknown): AppliedRemovals | undefined {
   if (!data || typeof data !== "object") return undefined;
   const rec = data as Record<string, unknown>;
   const removed = rec.removedTools;
@@ -331,7 +331,7 @@ export interface ProfileTransition {
  * restored, unless the owner changed the level under the profile.
  * Pure.
  */
-export function planTransition(
+function planTransition(
   current: AppliedRemovals,
   active: readonly string[],
   profile: ModelProfile | undefined,

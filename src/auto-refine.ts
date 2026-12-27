@@ -66,7 +66,7 @@ const cadence = makeTurnCadence();
  *  consecutive cadence is skipped on history grounds: the next cadence runs
  *  the refine regardless (its result re-evaluates the window afterwards),
  *  giving later trajectory evidence a bounded path in. */
-export const HISTORY_GATE_MAX_CONSECUTIVE_SKIPS = 1;
+const HISTORY_GATE_MAX_CONSECUTIVE_SKIPS = 1;
 
 /** Consecutive cadences the history gate has skipped this session (reset when
  *  a refine actually runs, by resetAutoRefine, and at session_start). */

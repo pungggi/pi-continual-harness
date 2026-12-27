@@ -33,12 +33,7 @@ import { DEDUPE_THRESHOLD, tokenOverlap } from "./similarity.js";
 import { KIND_VALUES, MS_PER_DAY, type ComponentKind } from "./types.js";
 
 /** Sidecar location: <durable dir>/harness-state.tombstones.json. */
-export const DEFAULT_TOMBSTONE_PATH = join(
-  homedir(),
-  ".pi",
-  "agent",
-  "harness-state.tombstones.json",
-);
+const DEFAULT_TOMBSTONE_PATH = join(homedir(), ".pi", "agent", "harness-state.tombstones.json");
 
 /** Tombstones older than this are pruned on flush. Corrections older than a
  *  quarter are unlikely to be re-learned verbatim, and the file must not grow
