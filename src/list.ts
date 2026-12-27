@@ -166,9 +166,7 @@ export function selectListItems(items: HarnessItem[], opts: ListOptions): Harnes
     .filter(
       (i) => (opts.kind ? i.kind === opts.kind : true) && inScope(i, opts) && inAudience(i, opts),
     )
-    .map((i, idx) => [i, idx] as const)
-    .sort((a, b) => b[0].importance - a[0].importance || a[1] - b[1])
-    .map(([i]) => i);
+    .sort((a, b) => b.importance - a.importance);
 }
 
 /** Compact row: `[id] kind importance scope [shared] preview` (issue #31's

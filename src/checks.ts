@@ -65,11 +65,7 @@ export function autoRunnable(item: HarnessItem): boolean {
 export function planCheckRun(items: HarnessItem[], maxPerRun: number): HarnessItem[] {
   return items
     .filter(autoRunnable)
-    .map((item, idx) => [item, idx] as const)
-    .sort(
-      (a, b) => (a[0].support?.lastCheckAt ?? 0) - (b[0].support?.lastCheckAt ?? 0) || a[1] - b[1],
-    )
-    .map(([item]) => item)
+    .sort((a, b) => (a.support?.lastCheckAt ?? 0) - (b.support?.lastCheckAt ?? 0))
     .slice(0, Math.max(0, maxPerRun));
 }
 
