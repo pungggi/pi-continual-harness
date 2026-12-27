@@ -25,10 +25,10 @@
 //    like the durable export itself — losing a tombstone only ever misses a
 //    recreate count, never corrupts state.
 
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
-import { randomUUID } from "node:crypto";
+import { join } from "node:path";
+import { writeFileAtomic } from "./atomic-write.js";
 import { DEDUPE_THRESHOLD, tokenOverlap } from "./similarity.js";
 import { KIND_VALUES, MS_PER_DAY, type ComponentKind } from "./types.js";
 
@@ -149,15 +149,17 @@ export async function flushTombstones(path: string = tombstonePath): Promise<voi
   const body = `${JSON.stringify({ version: 1, tombstones: pruned }, null, 2)}\n`;
   // Reflect the prune in memory too, so the next match works on what exists.
   tombstones = pruned;
-  await mkdir(dirname(path), { recursive: true });
-  const tmp = `${path}.tmp-${randomUUID().slice(0, 8)}`;
-  try {
-    await writeFile(tmp, body, { encoding: "utf8", flag: "wx" });
-    await rename(tmp, path);
-  } catch (err) {
-    await rm(tmp, { force: true }).catch(() => {});
-    throw err;
-  }
+  await writeFileAtomic(path, body);
+}
+
+/** Queue a best-effort flush behind any in-flight write. */
+function scheduleFlush(): void {
+  flushChain = flushChain
+    .then(() => flushTombstones())
+    .catch(() => {
+      // Best-effort by design (see module header): a failed sidecar write
+      // must never surface inside a turn.
+    });
 }
 
 /** Record removals (every delete/prune/expire path). Synchronous: merges into
@@ -184,12 +186,7 @@ export function recordRemoval(
       });
     }
   }
-  flushChain = flushChain
-    .then(() => flushTombstones())
-    .catch(() => {
-      // Best-effort by design (see module header): a failed sidecar write
-      // must never surface inside a turn.
-    });
+  scheduleFlush();
 }
 
 /** Best same-kind tombstone for `content` at the shared threshold. */
@@ -219,6 +216,6 @@ export function detectRecreate(kind: ComponentKind, content: string): number | u
   if (!t) return undefined;
   t.recreates += 1;
   // A matched recreate is a live signal again; persist on the next flush.
-  flushChain = flushChain.then(() => flushTombstones()).catch(() => {});
+  scheduleFlush();
   return t.recreates;
 }

@@ -18,11 +18,11 @@
 // function here returns before it touches pi: a session that never used
 // profiles pays no call and gets no entry.
 
-import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { readFile, rename } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import type { AgentToolResult, ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { writeFileAtomic } from "./atomic-write.js";
 import { MODEL_PROFILE_TOOL, THINKING_LEVEL_VALUES } from "./schemas.js";
 import {
   ineffectiveEntries,
@@ -183,16 +183,7 @@ async function ensureLoaded(): Promise<void> {
 /** Write the sidecar atomically: temp file with `wx`, then rename (the
  *  tombstones.ts discipline). The temp file is removed when the write fails. */
 async function writeProfilesFile(next: ModelProfile[]): Promise<void> {
-  const body = serializeProfilesFile(next);
-  await mkdir(dirname(profilesPath), { recursive: true });
-  const tmp = `${profilesPath}.tmp-${randomUUID().slice(0, 8)}`;
-  try {
-    await writeFile(tmp, body, { encoding: "utf8", flag: "wx" });
-    await rename(tmp, profilesPath);
-  } catch (err) {
-    await rm(tmp, { force: true }).catch(() => {});
-    throw err;
-  }
+  await writeFileAtomic(profilesPath, serializeProfilesFile(next), rename);
 }
 
 /** The writes of the sidecar in this process, one after another. Two puts
