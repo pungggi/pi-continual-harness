@@ -35,7 +35,7 @@ import type {
   ExtensionCommandContext,
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import { loadConfig } from "./config.js";
+import { DEFAULT_CHECK_MAX_PER_RUN, DEFAULT_CHECK_TIMEOUT_MS, loadConfig } from "./config.js";
 import { getState, makePersist, recordCheckResults } from "./store.js";
 import type { HarnessItem } from "./types.js";
 
@@ -141,9 +141,12 @@ export async function handleRefineChecks(
 ): Promise<CheckResult[]> {
   const config = await loadConfig();
   if (config.checks?.enabled !== true) return [];
-  const planned = planCheckRun(getState().items, config.checks?.maxPerRun ?? 10);
+  const planned = planCheckRun(
+    getState().items,
+    config.checks?.maxPerRun ?? DEFAULT_CHECK_MAX_PER_RUN,
+  );
   if (planned.length === 0) return [];
-  const timeoutMs = config.checks?.timeoutMs ?? 20_000;
+  const timeoutMs = config.checks?.timeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS;
   const results = await runChecks(pi, ctx.cwd, planned, timeoutMs);
   const summary = summarizeChecks(results);
   if (summary) ctx.ui.notify(summary, results.every((r) => r.ok) ? "info" : "warning");
@@ -157,7 +160,7 @@ export async function runHarnessCheck(
   rest: string[],
 ): Promise<void> {
   const config = await loadConfig();
-  const timeoutMs = config.checks?.timeoutMs ?? 20_000;
+  const timeoutMs = config.checks?.timeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS;
   const all = getState().items.filter((i) => i.active && i.check);
   if (all.length === 0 && rest.length === 0) {
     ctx.ui.notify(
