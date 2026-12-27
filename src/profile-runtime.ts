@@ -93,11 +93,6 @@ export function setProfilesPath(path: string): void {
   profilesPath = path;
 }
 
-/** The sidecar path in use. */
-export function getProfilesPath(): string {
-  return profilesPath;
-}
-
 /** Forget the session's profiles and applied removals (test hook / fresh
  *  session). Does NOT touch the file. */
 export function resetProfiles(): void {
