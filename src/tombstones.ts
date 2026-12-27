@@ -30,7 +30,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { DEDUPE_THRESHOLD, tokenOverlap } from "./similarity.js";
-import type { ComponentKind } from "./types.js";
+import { KIND_VALUES, type ComponentKind } from "./types.js";
 
 /** Sidecar location: <durable dir>/harness-state.tombstones.json. */
 export const DEFAULT_TOMBSTONE_PATH = join(
@@ -111,12 +111,12 @@ export function parseTombstones(raw: string): Tombstone[] {
   }
   const list = (parsed as { tombstones?: unknown }).tombstones;
   if (!Array.isArray(list)) return [];
-  const KINDS: ComponentKind[] = ["prompt", "memory", "skill", "subagent"];
   const out: Tombstone[] = [];
   for (const t of list) {
     if (!t || typeof t !== "object") continue;
     const r = t as Partial<Tombstone>;
-    if (typeof r.kind !== "string" || !KINDS.includes(r.kind as ComponentKind)) continue;
+    if (typeof r.kind !== "string" || !(KIND_VALUES as readonly string[]).includes(r.kind))
+      continue;
     if (typeof r.content !== "string" || !r.content) continue;
     if (typeof r.deletedAt !== "number" || !Number.isFinite(r.deletedAt)) continue;
     out.push({
