@@ -46,7 +46,6 @@ import {
   setActiveModelKey,
 } from "./store.js";
 import {
-  KIND_ORDER,
   normalizeInjection,
   selectForInjection,
   estimateTokens,
@@ -55,7 +54,7 @@ import {
 import { loadConfig } from "./config.js";
 import { resolveBindingKey, branchEntries } from "./vmodel.js";
 import type { ComponentKind, HarnessItem, NormalizedProvenance } from "./types.js";
-import { DEFAULT_PROVENANCE } from "./types.js";
+import { DEFAULT_PROVENANCE, KIND_ORDER } from "./types.js";
 import { visibilityOf, type VisibilityOptions } from "./audience.js";
 import { applyProfileToRun, effectiveProfile } from "./profile-runtime.js";
 import { withoutMessages, withoutSections } from "./profiles.js";

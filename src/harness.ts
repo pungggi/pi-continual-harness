@@ -1011,9 +1011,7 @@ export const ADOPT_BATCH_CAP = MAX_DELTAS;
 export function selectAdoptSource(items: HarnessItem[]): HarnessItem[] {
   return items
     .filter((i) => i.active)
-    .map((i, idx) => [i, idx] as const)
-    .sort((a, b) => b[0].importance - a[0].importance || a[1] - b[1])
-    .map(([i]) => i)
+    .sort((a, b) => b.importance - a.importance)
     .slice(0, ADOPT_BATCH_CAP);
 }
 
@@ -1247,9 +1245,7 @@ async function handleAdopt(
 export function selectShareCandidates(items: HarnessItem[]): HarnessItem[] {
   return items
     .filter((i) => i.active && audienceOf(i) === "model")
-    .map((i, idx) => [i, idx] as const)
-    .sort((a, b) => b[0].importance - a[0].importance || a[1] - b[1])
-    .map(([i]) => i);
+    .sort((a, b) => b.importance - a.importance);
 }
 
 /** Compose the /harness share steering message (issue #51): the agent

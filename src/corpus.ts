@@ -32,8 +32,8 @@
 import { createHash } from "node:crypto";
 import { duplicateKey, type ModelGroups } from "./audience.js";
 import { IMPORTANCE_FLOOR, REFINE_ENTRY, STATE_ENTRY } from "./store.js";
-import { DEDUPE_THRESHOLD, durableLayer } from "./proposer.js";
-import { memoizedTokenOverlap } from "./similarity.js";
+import { durableLayer } from "./proposer.js";
+import { DEDUPE_THRESHOLD, memoizedTokenOverlap } from "./similarity.js";
 import { DEFAULT_REF_BUMP } from "./config.js";
 import { KEEP_DROP_BUMP } from "./types.js";
 import type { AnyEntry, ComponentKind, HarnessItem, HarnessState } from "./types.js";

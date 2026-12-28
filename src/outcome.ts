@@ -25,7 +25,7 @@
 import type { ExtensionAPI, ExtensionContext, TurnEndEvent } from "@earendil-works/pi-coding-agent";
 import { isVisibleTo, visibilityOf } from "./audience.js";
 import { DEFAULT_REF_BUMP, type VirtualBinding, loadConfig } from "./config.js";
-import { turnEndedBadly } from "./auto-refine.js";
+import { turnEndedBadly } from "./cadence.js";
 import { bumpImportance, getState, makePersist } from "./store.js";
 import { isVirtualModel, physicalKeyFromBranch, resolveBindingKey } from "./vmodel.js";
 import { messageText } from "./refine.js";

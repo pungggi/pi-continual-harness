@@ -389,7 +389,7 @@ export function planDedupePairs(
 }
 
 /** Build the update/delete deltas from keeper groups (see planDedupe). */
-export function deltasFromGroups(
+function deltasFromGroups(
   groups: DedupeGroup[],
   opts: DedupeOptions = DEFAULT_DEDUPE,
 ): ProposedDelta[] {
@@ -474,8 +474,8 @@ export function planDedupe(
 /** Recall widening for the classifier pass: candidates are gathered at
  *  threshold - CLASSIFIER_RECALL_DROP (floored) so the cheap yes/no filter,
  *  not the token overlap, is the precision gate. */
-export const CLASSIFIER_RECALL_DROP = 0.15;
-export const CLASSIFIER_RECALL_FLOOR = 0.35;
+const CLASSIFIER_RECALL_DROP = 0.15;
+const CLASSIFIER_RECALL_FLOOR = 0.35;
 /** Bound on pairs per classify call (question count), keeping the call cheap. */
 export const CLASSIFIER_MAX_PAIRS = 20;
 

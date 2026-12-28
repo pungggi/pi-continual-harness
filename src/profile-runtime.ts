@@ -18,11 +18,11 @@
 // function here returns before it touches pi: a session that never used
 // profiles pays no call and gets no entry.
 
-import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { readFile, rename } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import type { AgentToolResult, ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { writeFileAtomic } from "./atomic-write.js";
 import { MODEL_PROFILE_TOOL, THINKING_LEVEL_VALUES } from "./schemas.js";
 import {
   ineffectiveEntries,
@@ -47,7 +47,7 @@ export const PROFILE_ENTRY = "harness-profile";
 
 /** Sidecar location: <durable dir>/harness-state.profiles.json. One global
  *  file: the scope is the machine, not the project (plan section 0.4). */
-export const DEFAULT_PROFILES_PATH = join(homedir(), ".pi", "agent", "harness-state.profiles.json");
+const DEFAULT_PROFILES_PATH = join(homedir(), ".pi", "agent", "harness-state.profiles.json");
 
 /** What the active profile currently takes away. */
 export interface AppliedRemovals {
@@ -91,11 +91,6 @@ let currentModel: string | undefined;
 /** Redirect the sidecar path (test isolation). The next load reads it. */
 export function setProfilesPath(path: string): void {
   profilesPath = path;
-}
-
-/** The sidecar path in use. */
-export function getProfilesPath(): string {
-  return profilesPath;
 }
 
 /** Forget the session's profiles and applied removals (test hook / fresh
@@ -188,16 +183,7 @@ async function ensureLoaded(): Promise<void> {
 /** Write the sidecar atomically: temp file with `wx`, then rename (the
  *  tombstones.ts discipline). The temp file is removed when the write fails. */
 async function writeProfilesFile(next: ModelProfile[]): Promise<void> {
-  const body = serializeProfilesFile(next);
-  await mkdir(dirname(profilesPath), { recursive: true });
-  const tmp = `${profilesPath}.tmp-${randomUUID().slice(0, 8)}`;
-  try {
-    await writeFile(tmp, body, { encoding: "utf8", flag: "wx" });
-    await rename(tmp, profilesPath);
-  } catch (err) {
-    await rm(tmp, { force: true }).catch(() => {});
-    throw err;
-  }
+  await writeFileAtomic(profilesPath, serializeProfilesFile(next), rename);
 }
 
 /** The writes of the sidecar in this process, one after another. Two puts
@@ -276,7 +262,7 @@ export async function deleteProfile(key: string): Promise<boolean> {
 // ---- session entry ----------------------------------------------------------
 
 /** Parse the data of a `harness-profile` entry. Undefined when it is not one. */
-export function parseAppliedEntry(data: unknown): AppliedRemovals | undefined {
+function parseAppliedEntry(data: unknown): AppliedRemovals | undefined {
   if (!data || typeof data !== "object") return undefined;
   const rec = data as Record<string, unknown>;
   const removed = rec.removedTools;
@@ -345,7 +331,7 @@ export interface ProfileTransition {
  * restored, unless the owner changed the level under the profile.
  * Pure.
  */
-export function planTransition(
+function planTransition(
   current: AppliedRemovals,
   active: readonly string[],
   profile: ModelProfile | undefined,

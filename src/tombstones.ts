@@ -25,20 +25,15 @@
 //    like the durable export itself — losing a tombstone only ever misses a
 //    recreate count, never corrupts state.
 
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
-import { randomUUID } from "node:crypto";
+import { join } from "node:path";
+import { writeFileAtomic } from "./atomic-write.js";
 import { DEDUPE_THRESHOLD, tokenOverlap } from "./similarity.js";
-import type { ComponentKind } from "./types.js";
+import { KIND_VALUES, MS_PER_DAY, type ComponentKind } from "./types.js";
 
 /** Sidecar location: <durable dir>/harness-state.tombstones.json. */
-export const DEFAULT_TOMBSTONE_PATH = join(
-  homedir(),
-  ".pi",
-  "agent",
-  "harness-state.tombstones.json",
-);
+const DEFAULT_TOMBSTONE_PATH = join(homedir(), ".pi", "agent", "harness-state.tombstones.json");
 
 /** Tombstones older than this are pruned on flush. Corrections older than a
  *  quarter are unlikely to be re-learned verbatim, and the file must not grow
@@ -52,8 +47,6 @@ export const TOMBSTONE_MAX_ENTRIES = 200;
  *  0.6 threshold needs far less than a full 8000-char item to recognize a
  *  re-learn; the cap keeps the sidecar tiny. */
 const TOMBSTONE_CONTENT_CHARS = 1000;
-
-const MS_PER_DAY = 86_400_000;
 
 /** One recorded removal. */
 export interface Tombstone {
@@ -111,12 +104,12 @@ export function parseTombstones(raw: string): Tombstone[] {
   }
   const list = (parsed as { tombstones?: unknown }).tombstones;
   if (!Array.isArray(list)) return [];
-  const KINDS: ComponentKind[] = ["prompt", "memory", "skill", "subagent"];
   const out: Tombstone[] = [];
   for (const t of list) {
     if (!t || typeof t !== "object") continue;
     const r = t as Partial<Tombstone>;
-    if (typeof r.kind !== "string" || !KINDS.includes(r.kind as ComponentKind)) continue;
+    if (typeof r.kind !== "string" || !(KIND_VALUES as readonly string[]).includes(r.kind))
+      continue;
     if (typeof r.content !== "string" || !r.content) continue;
     if (typeof r.deletedAt !== "number" || !Number.isFinite(r.deletedAt)) continue;
     out.push({
@@ -133,8 +126,7 @@ export function parseTombstones(raw: string): Tombstone[] {
 }
 
 /** Load the sidecar into memory (session_start). Tolerant: any error → keep
- *  whatever is in memory (usually nothing) and let the next flush rewrite a
- *  clean file. Sets `loaded` so refreshTombstones is a no-op until then. */
+ *  empty state and let the next flush rewrite a clean file. */
 export async function loadTombstones(path: string = tombstonePath): Promise<void> {
   try {
     const raw = await readFile(path, "utf8");
@@ -148,18 +140,21 @@ export async function loadTombstones(path: string = tombstonePath): Promise<void
 /** Serialize the current (pruned) list to the sidecar, atomically (same
  *  tmp+rename discipline as harness.json saves). */
 export async function flushTombstones(path: string = tombstonePath): Promise<void> {
-  const body = `${JSON.stringify({ version: 1, tombstones: pruneTombstones(tombstones) }, null, 2)}\n`;
+  const pruned = pruneTombstones(tombstones);
+  const body = `${JSON.stringify({ version: 1, tombstones: pruned }, null, 2)}\n`;
   // Reflect the prune in memory too, so the next match works on what exists.
-  tombstones = pruneTombstones(tombstones);
-  await mkdir(dirname(path), { recursive: true });
-  const tmp = `${path}.tmp-${randomUUID().slice(0, 8)}`;
-  try {
-    await writeFile(tmp, body, { encoding: "utf8", flag: "wx" });
-    await rename(tmp, path);
-  } catch (err) {
-    await rm(tmp, { force: true }).catch(() => {});
-    throw err;
-  }
+  tombstones = pruned;
+  await writeFileAtomic(path, body);
+}
+
+/** Queue a best-effort flush behind any in-flight write. */
+function scheduleFlush(): void {
+  flushChain = flushChain
+    .then(() => flushTombstones())
+    .catch(() => {
+      // Best-effort by design (see module header): a failed sidecar write
+      // must never surface inside a turn.
+    });
 }
 
 /** Record removals (every delete/prune/expire path). Synchronous: merges into
@@ -186,12 +181,7 @@ export function recordRemoval(
       });
     }
   }
-  flushChain = flushChain
-    .then(() => flushTombstones())
-    .catch(() => {
-      // Best-effort by design (see module header): a failed sidecar write
-      // must never surface inside a turn.
-    });
+  scheduleFlush();
 }
 
 /** Best same-kind tombstone for `content` at the shared threshold. */
@@ -221,6 +211,6 @@ export function detectRecreate(kind: ComponentKind, content: string): number | u
   if (!t) return undefined;
   t.recreates += 1;
   // A matched recreate is a live signal again; persist on the next flush.
-  flushChain = flushChain.then(() => flushTombstones()).catch(() => {});
+  scheduleFlush();
   return t.recreates;
 }

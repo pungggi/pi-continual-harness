@@ -188,9 +188,7 @@ export function crossPackageCandidates(
 ): HarnessItem[] {
   return state.items
     .filter((i) => i.active && crossPackageRefs(i, cwd, opts).length > 0)
-    .map((i, idx) => [i, idx] as const)
-    .sort((a, b) => b[0].importance - a[0].importance || a[1] - b[1])
-    .map(([i]) => i);
+    .sort((a, b) => b.importance - a.importance);
 }
 
 // ---- the ask-first steering prompt -----------------------------------------

@@ -13,7 +13,7 @@
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { KIND_LABEL, KIND_ORDER } from "./types.js";
+import { KIND_LABEL, KIND_ORDER, MS_PER_DAY } from "./types.js";
 import { DEFAULT_AUDIENCE, audienceOf } from "./audience.js";
 import { detectRecreate, recordRemoval } from "./tombstones.js";
 import type {
@@ -517,7 +517,7 @@ export function decayAndPrune(
 ): { pruned: number; decayed: number } {
   let decayed = 0;
   const step = options.decayStep ?? 0.1;
-  const ms = options.decayAfterDays !== undefined ? options.decayAfterDays * 86_400_000 : undefined;
+  const ms = options.decayAfterDays !== undefined ? options.decayAfterDays * MS_PER_DAY : undefined;
   const now = Date.now();
   if (ms !== undefined) {
     for (const i of state.items) {
