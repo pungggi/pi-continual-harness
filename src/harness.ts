@@ -673,11 +673,25 @@ function portFlagValue(rest: string[], flag: string): number | undefined | "inva
   return Number(v);
 }
 
+/** Count how many times a value flag occurs in `rest`. A free-form value
+ *  flag given twice (`--host 127.0.0.1 --host 127.0.0.1`) is NOT caught by
+ *  checkRest: the first occurrence claims its value, the second one is read
+ *  as the value of nothing and still resolves to the FIRST address, so the
+ *  command started silently (review of #67, finding 8). */
+function flagCount(rest: string[], flag: string): number {
+  let n = 0;
+  for (const r of rest) if (r === flag) n++;
+  return n;
+}
+
 /** Read `--flag <freeform-value>` (e.g. --model, whose values are not
- *  enumerable). Same absent / invalid contract; any non-flag token is valid. */
+ *  enumerable). Same absent / invalid contract; any non-flag token is valid.
+ *  Given twice, the flag is invalid: silently using the first value is never
+ *  what the user meant. */
 function stringFlagValue(rest: string[], flag: string): string | undefined | "invalid" {
   const i = rest.indexOf(flag);
   if (i < 0) return undefined;
+  if (flagCount(rest, flag) > 1) return "invalid";
   const v = rest[i + 1];
   return v !== undefined && !v.startsWith("-") ? v : "invalid";
 }

@@ -34,6 +34,7 @@ import {
   stopViewerServer,
   viewerOwnerDeleteMessage,
   VIEWER_BIND_HOST,
+  MAX_DRAIN_BYTES,
   type DurableLoad,
   type ViewerServer,
   type ViewerServerOptions,
@@ -478,6 +479,17 @@ describe("the server: read side", () => {
     expect(
       (grouped.groups as Array<{ key: string; count: number }>).map((g) => `${g.key}:${g.count}`),
     ).toEqual(["memory:2", "prompt:1"]);
+  });
+
+  // Review of #67, finding 7: `split("?", 2)` truncated a query string that
+  // itself contained a RAW `?` (a browser sends one for an unencoded search),
+  // so "second?third" was cut down to "second" and still matched an item.
+  it("keeps a raw `?` inside the query string intact", async () => {
+    const { url } = await start({ includeInactive: true }); // `second` is on an inactive item
+    const whole = await getJson(url, "/api/items?q=second?third");
+    expect(idsOf(whole)).toEqual([]); // "second?third" matches nothing
+    // Control: the truncated form WOULD have matched, so the test can tell.
+    expect(idsOf(await getJson(url, "/api/items?q=second"))).toEqual(["h_live_2"]);
   });
 
   it("refuses a malformed query instead of silently showing the default view", async () => {
@@ -944,6 +956,40 @@ describe("the server: lifecycle", () => {
     expect((await fetch(`${second.url}/api/items`)).status).toBe(200);
   });
 
+  // Review of #67, finding 4: a caller that closes the handle DIRECTLY (not
+  // through stopViewerServer) left `running` pointing at a dead server, and
+  // the next `/harness serve` reported a URL that no longer listened.
+  it("a direct close() clears the running handle, so the next start is clean", async () => {
+    const { server } = await start();
+    expect(getViewerServer()).toBe(server);
+    await server.close();
+    expect(getViewerServer()).toBeUndefined();
+    const next = await start();
+    expect(getViewerServer()).toBe(next.server);
+    expect((await fetch(`${next.url}/api/items`)).status).toBe(200);
+  });
+
+  // Review of #67, finding 2: past the 64 KiB cap the body used to be drained
+  // without end. A hostile local stream could pin the handler until the socket
+  // timed out. The drain now stops at MAX_DRAIN_BYTES and the request ends.
+  it("stops draining an oversized body at the cap and still answers 413", async () => {
+    const { port, calls } = await start();
+    const status = await rawSocket(
+      port,
+      (socket) => {
+        socket.write(
+          `POST /api/action HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nContent-Type: application/json\r\nContent-Length: ${MAX_DRAIN_BYTES + 400_000}\r\n\r\n`,
+        );
+        // Well past the cap: the server must cut the drain off, not wait for EOF.
+        const chunk = "x".repeat(64 * 1024);
+        for (let i = 0; i < 12; i++) socket.write(chunk);
+      },
+      4000,
+    );
+    expect(status).toBe("HTTP/1.1 413 Payload Too Large");
+    expect(calls).toHaveLength(0);
+  }, 6000);
+
   it("a port that is taken rejects with EADDRINUSE", async () => {
     const blocker = netServer();
     const port = await new Promise<number>((resolve) =>
@@ -1031,6 +1077,11 @@ describe("/harness serve (the command)", () => {
     ["serve --host", /--host <value>/],
     ["serve --host 0.0.0.0", /refusing to bind to "0\.0\.0\.0"/],
     ["serve --host ::1", /refusing to bind to "::1"/],
+    // Review of #67, finding 8, split in two: a doubled --PORT was never a bug
+    // (checkRest claims the first value, the second shows up as a positional),
+    // but a doubled --HOST started the viewer silently on the first value.
+    ["serve --port 8000 --port 9000", /unexpected argument: 9000/],
+    ["serve --host 127.0.0.1 --host 127.0.0.1", /--host expects an address/],
     ["serve --bogus", /unexpected argument\(s\): --bogus/],
     ["serve stop extra", /at most 1 stop/],
   ])("%s warns and starts nothing", async (args, pattern) => {

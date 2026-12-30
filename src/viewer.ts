@@ -28,7 +28,7 @@ import type {
   Provenance,
   SupportInfo,
 } from "./types.js";
-import type { ParsedItem, ScopeInfo } from "./store.js";
+import { clamp, type ParsedItem, type ScopeInfo } from "./store.js";
 
 /** Char cap of the evidence preview a row carries (the full text only on
  *  request — `includeEvidence`, off with `--no-evidence`). */
@@ -38,7 +38,7 @@ const EVIDENCE_PREVIEW_CHARS = 240;
 const MAX_ID_CHARS = 200;
 
 /** `provider/id` keys carry no whitespace and exactly one slash. */
-const MODEL_KEY_RE = /^\S+\/\S+$/;
+const MODEL_KEY_RE = /^[^\s/]+\/[^\s/]+$/;
 
 /** Why the viewer deletes an item (the delete delta's reason). */
 export const VIEWER_DELETE_REASON = "deleted by the owner from the /harness serve viewer";
@@ -195,13 +195,18 @@ function durableViewerItem(
   opts: ViewerSourceOptions,
 ): ViewerItem {
   const fromId = p.id ? extractIdTimestamp(p.id) : undefined;
-  const createdAt = fromId ?? layer.mtimeMs;
+  // Both date sources are bounds-checked: a layer file's mtime is a real
+  // clock value, but a crafted one must not reach `new Date(ms)` either.
+  const createdAt =
+    fromId ?? (layer.mtimeMs > 0 && layer.mtimeMs <= MAX_DATE_MS ? layer.mtimeMs : 0);
   return {
     id: p.id ?? "",
     kind: p.kind,
     content: p.content,
     ...evidenceFields(p.evidence, opts.includeEvidence !== false),
-    importance: p.importance,
+    // The durable layer file is hand-editable: its importance gets the live
+    // store's [0,1] clamp instead of trust (review of #67).
+    importance: clamp(p.importance),
     // Durable layers hold active items only.
     active: true,
     ownerModel: p.ownerModel ?? "",
@@ -252,13 +257,20 @@ export function buildViewerItems(
 
 // ---- dates --------------------------------------------------------------------
 
+/** The largest time a JS `Date` can hold (±8,640,000,000,000,000 ms, about
+ *  ±273,790 years). A base36 id that decodes beyond this is not a timestamp
+ *  but a crafted value; `new Date(ms).toISOString()` would throw on it. */
+const MAX_DATE_MS = 8_640_000_000_000_000;
+
 /** Decode the creation time a store id carries: `h_<base36 ms>_<rand>`.
- *  Undefined for anything else (a foreign or id-less bullet). */
+ *  Undefined for anything else (a foreign or id-less bullet), and for a value
+ *  outside the `Date` range (review of #67: a crafted durable id must not
+ *  reach `new Date(ms)`, which throws `RangeError`). */
 export function extractIdTimestamp(id: string): number | undefined {
   const m = /^h_([0-9a-z]+)_/.exec(id);
   if (!m) return undefined;
   const ms = Number.parseInt(m[1]!, 36);
-  return Number.isSafeInteger(ms) && ms > 0 ? ms : undefined;
+  return Number.isSafeInteger(ms) && ms > 0 && ms <= MAX_DATE_MS ? ms : undefined;
 }
 
 /** Resolve a parsed item's scope against the layer default it was read from

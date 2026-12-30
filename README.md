@@ -75,7 +75,7 @@ Durable I/O (round-trip with pi-reflect):
 /harness status                  # counts + durable layer presence/mtime
 /harness list [-f] [--kind <kind>] [--scope <global|project|all>] [--audience <shared|model>]
                                   # read items — compact rows, -f = full text + evidence
-/harness serve [--port <n>] [--durable] [--include-inactive] [--no-evidence]
+/harness serve [--port <n>] [--host <addr>] [--durable] [--include-inactive] [--no-evidence] [--no-open]
                                   # store viewer in the browser: read + keep/drop/edit/move/delete (127.0.0.1 only)
 /harness serve stop              # shut the viewer down
 /harness export [path]           # layered export (or full snapshot to a path)

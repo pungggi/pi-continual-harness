@@ -57,6 +57,12 @@ export const VIEWER_BIND_HOST = "127.0.0.1";
 const HTML_TYPE = "text/html; charset=utf-8";
 const JSON_TYPE = "application/json; charset=utf-8";
 
+/** How far past the 64 KiB action cap an oversized body is still drained. The
+ *  normal case (a client that sends its body and then reads the 413) stays
+ *  intact; an endless or hostile local stream is cut off after this many
+ *  surplus bytes instead of pinning the handler until the socket times out. */
+export const MAX_DRAIN_BYTES = 256 * 1024;
+
 /** Headers of every response: the page's policy (header AND meta on `/`), no
  *  content sniffing, no referrer leak, nothing cached (the data is live). */
 const BASE_HEADERS: Readonly<Record<string, string>> = {
@@ -248,11 +254,25 @@ const sendJson = (res: ServerResponse, status: number, body: unknown): void =>
 async function readBody(req: IncomingMessage): Promise<unknown> {
   const chunks: Buffer[] = [];
   let size = 0;
+  let drained = 0;
   let tooLarge = false;
+  // Detach the iterator without tearing the socket down: the response must
+  // still reach the client, so `req.destroy()` is NOT an option here.
+  const iterator = req[Symbol.asyncIterator]();
   try {
-    for await (const chunk of req) {
-      const buf: Buffer = chunk;
-      if (tooLarge) continue; // keep draining so the client still reads the 413
+    for (;;) {
+      const next = await iterator.next();
+      if (next.done) break;
+      const buf: Buffer = next.value;
+      if (tooLarge) {
+        // Keep draining so the client still reads the 413, but not without
+        // end: a hostile local stream must not pin this handler until the
+        // socket times out (review of #67). Past the drain cap the rest of
+        // the body is ignored and the 413 goes out over the open socket.
+        drained += buf.length;
+        if (drained > MAX_DRAIN_BYTES) break;
+        continue;
+      }
       size += buf.length;
       if (size > MAX_ACTION_BODY_BYTES) {
         tooLarge = true;
@@ -262,6 +282,10 @@ async function readBody(req: IncomingMessage): Promise<unknown> {
       chunks.push(buf);
     }
   } catch (err) {
+    if (tooLarge) {
+      // The cut-off was ours (drain cap): the verdict is already 413, not 400.
+      throw new HttpError(413, `body larger than ${MAX_ACTION_BODY_BYTES} bytes`);
+    }
     throw new HttpError(400, `request body aborted (${(err as Error).message})`);
   }
   if (tooLarge) throw new HttpError(413, `body larger than ${MAX_ACTION_BODY_BYTES} bytes`);
@@ -331,7 +355,13 @@ async function handle(
         "refusing: the Host header is not a loopback address of this server",
       );
     }
-    const [path, search = ""] = (req.url ?? "/").split("?", 2);
+    // Cut at the FIRST `?` only: a query string may itself contain `?`
+    // (a search for "a?b"), which `split("?", 2)` used to truncate (review
+    // of #67).
+    const url = req.url ?? "/";
+    const searchIdx = url.indexOf("?");
+    const path = searchIdx === -1 ? url : url.slice(0, searchIdx);
+    const search = searchIdx === -1 ? "" : url.slice(searchIdx + 1);
     if (path === "/api/items") {
       if (req.method !== "GET") throw new HttpError(405, "/api/items answers GET only");
       handleItems(res, search, ctx);
@@ -470,9 +500,13 @@ export async function startViewerServer(options: ViewerServerOptions): Promise<V
     port: ctx.port,
     readErrors,
     flags: options.flags ?? [],
-    // Idempotent: a second call returns the promise of the first.
+    // Idempotent: a second call returns the promise of the first. `running` is
+    // cleared HERE as well as in stopViewerServer(): a caller that closes the
+    // handle directly must not leave a stale server behind that the next
+    // `/harness serve` reports as running (review of #67).
     close: () =>
       (closing ??= new Promise<void>((resolve, reject) => {
+        if (running === serverHandle) running = undefined;
         server.close((err) => (err ? reject(err) : resolve()));
         // Keep-alive connections of a browser tab would hold the port.
         server.closeAllConnections();

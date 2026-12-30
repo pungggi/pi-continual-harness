@@ -42,6 +42,34 @@ the git tags (`git tag -l`) and the [GitHub release history](https://github.com/
   - New modules `src/viewer.ts`, `src/viewer-page.ts` and `src/serve.ts`, each
     held at 100 % statement coverage.
 
+### Fixed
+
+Hardening from the independent review of the viewer (all with a regression
+ test that fails without the fix):
+
+- **A crafted durable id no longer breaks the viewer.** An id whose base36
+  milliseconds lie beyond what a JS `Date` holds reached `new Date(ms)` and
+  threw `RangeError`, which answered `GET /api/items?group=date-day` with 500
+  and broke the page's day grouping. `extractIdTimestamp` now bounds the value
+  (and a layer file's mtime is bounds-checked the same way).
+- **An oversized request body is drained only up to a cap.** Past the 64 KiB
+  action limit the rest of the body was read without end, so a hostile local
+  stream could pin the handler until the socket timed out. The drain stops at
+  `MAX_DRAIN_BYTES` (256 KiB surplus) and the client still gets its 413.
+- **A direct `close()` clears the running-server handle.** A caller that closed
+  the viewer's handle directly left the next `/harness serve` reporting a URL
+  that no longer listened.
+- **A query string keeps a raw `?`.** `split("?", 2)` cut a search like
+  `q=a?b` down to `a`.
+- **A doubled `--host` is refused.** It started the viewer silently on the
+  first address; the flag is now invalid when given twice (`--port` was never
+  affected: its second occurrence already surfaced as an unexpected positional).
+- **`move` accepts exactly one slash in a model key.** The key pattern let
+  `a/b/c` through although its contract says `provider/id`.
+- **An importance read from a layer file is clamped to [0,1]** with the live
+  store's own clamp, instead of reaching the page as a distorted bar and
+  skewing the importance sorts.
+
 ### Changed
 
 - **`engines.node` is now `>=22.19.0`** (was `>=20.0.0`). The locked dependencies,

@@ -96,6 +96,33 @@ describe("extractIdTimestamp", () => {
     expect(extractIdTimestamp("h_zzzzzzzzzzzzzz_x")).toBeUndefined(); // beyond the safe range
     expect(extractIdTimestamp("")).toBeUndefined();
   });
+
+  // Review of #67, finding 1: a safe integer can still lie beyond what a JS
+  // Date holds. Such an id reached `new Date(ms)` and threw RangeError, which
+  // 500ed `/api/items?group=date-day` and broke the page's dayOf().
+  it("is undefined for a safe integer beyond the Date range (no RangeError downstream)", () => {
+    const MAX_DATE_MS = 8_640_000_000_000_000;
+    const beyond = (MAX_DATE_MS + 1).toString(36);
+    expect(extractIdTimestamp(`h_${beyond}_x`)).toBeUndefined();
+    // The boundary itself is still a date.
+    expect(extractIdTimestamp(`h_${MAX_DATE_MS.toString(36)}_x`)).toBe(MAX_DATE_MS);
+    // And the consumer never sees an invalid Date: a durable row built from
+    // such an id carries the layer mtime (0 here) instead.
+    const crafted = `h_${beyond}_abc12`;
+    const rows = buildViewerItems(
+      [],
+      [
+        layer(
+          ["## Memory facts", "", `- **[${crafted}]** (importance 0.4) c`, "  - evidence: e"].join(
+            "\n",
+          ),
+          { mtimeMs: 0 },
+        ),
+      ],
+    );
+    expect(rows[0]!.dateValue).toBe(0);
+    expect(() => new Date(rows[0]!.dateValue).toISOString()).not.toThrow();
+  });
 });
 
 describe("deriveTopic", () => {
@@ -285,6 +312,36 @@ describe("the view model", () => {
       dateSource: "id-prefix",
     });
     expect(d).not.toHaveProperty("updatedAt"); // never a fabricated update time
+  });
+
+  // Review of #67, finding 6: a durable layer file is hand-editable. An
+  // importance outside [0,1] reached the page as `style="width:999999900%"`
+  // and skewed every importance sort. The live store clamps; the viewer now
+  // applies the same clamp to what it reads from disk.
+  it("clamps an out-of-range importance from a layer file to [0,1]", () => {
+    const over = `h_${(NOW - 2 * MS_DAY).toString(36)}_over1`;
+    // A negative is not parsed as an importance at all (the bullet regex reads
+    // `[\d.]+`), so it arrives as the default 0.5, never as a negative score.
+    const negative = `h_${(NOW - 3 * MS_DAY).toString(36)}_neg`;
+    const rows = buildViewerItems(
+      [],
+      [
+        layer(
+          [
+            "## Memory facts",
+            "",
+            `- **[${over}]** (importance 9999999) far too high`,
+            "  - evidence: e",
+            "",
+            `- **[${negative}]** (importance -5) negative`,
+            "  - evidence: e",
+          ].join("\n"),
+          { mtimeMs: NOW },
+        ),
+      ],
+    );
+    expect(rows[0]!.importance).toBe(1);
+    expect(rows[1]!.importance).toBe(0.5);
   });
 
   it("falls back to the layer file's mtime when an id carries no timestamp", () => {
@@ -582,6 +639,32 @@ describe("groupViewerItems", () => {
     expect(groupViewerItems(rows, "topic")[0]!.items.map((i) => i.id)).toEqual(["h_1_x", "h_2_x"]);
   });
 
+  // Review of #67, finding 1: a durable id whose base36 ms is a safe integer
+  // but not a valid Date threw RangeError right here (HTTP 500 on
+  // /api/items?group=date-day). The id now decodes to undefined and the row
+  // falls back to the layer mtime.
+  it("date-day grouping survives a crafted id beyond the Date range", () => {
+    const beyond = (8_640_000_000_000_000 + 1).toString(36);
+    const crafted = buildViewerItems(
+      [],
+      [
+        layer(
+          [
+            "## Memory facts",
+            "",
+            `- **[h_${beyond}_abc12]** (importance 0.4) crafted`,
+            "  - evidence: e",
+          ].join("\n"),
+          { mtimeMs: NOW },
+        ),
+      ],
+    );
+    expect(() => groupViewerItems(crafted, "date-day")).not.toThrow();
+    expect(groupViewerItems(crafted, "date-day")[0]!.key).toBe(
+      new Date(NOW).toISOString().slice(0, 10),
+    );
+  });
+
   it("accepts an empty listing", () => {
     expect(groupViewerItems([], "kind")).toEqual([]);
     expect(groupViewerItems([], "none")).toEqual([{ key: "", count: 0, items: [] }]);
@@ -682,6 +765,16 @@ describe("parseViewerAction", () => {
     [
       "a move with a whitespace model",
       '{"action":"move","id":"h_a","audience":"shared","model":"a b/c"}',
+    ],
+    // Review of #67, finding 5: the old `/^\S+\/\S+$/` let a key with two
+    // slashes through although its comment promised exactly one.
+    [
+      "a move with a two-slash model",
+      '{"action":"move","id":"h_a","audience":"shared","model":"a/b/c"}',
+    ],
+    [
+      "a move with an empty provider",
+      '{"action":"move","id":"h_a","audience":"shared","model":"/id"}',
     ],
     [
       "a move with a non-string model",
