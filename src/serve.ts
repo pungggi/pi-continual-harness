@@ -80,7 +80,12 @@ export const viewerOwnerDeleteMessage = (id: string): string =>
 // ---- pure request guards --------------------------------------------------------
 
 /** True for a Host header naming this server on a loopback address:
- *  `127.0.0.1:<port>`, `localhost:<port>` or `[::1]:<port>` (any case). */
+ *  `127.0.0.1:<port>`, `localhost:<port>` or `[::1]:<port>` (any case).
+ *
+ *  `[::1]` is deliberately listed although the server binds `127.0.0.1` only:
+ *  an IPv6 client cannot reach it today, and if the bind ever widens to the
+ *  IPv6 loopback this guard already names it. A non-loopback Host is refused
+ *  either way. */
 export function isAllowedHost(header: string | undefined, port: number): boolean {
   const m = /^(.+):(\d+)$/.exec(header ?? "");
   if (!m) return false;
@@ -490,8 +495,25 @@ export async function stopViewerServer(): Promise<boolean> {
 }
 
 /** Start the viewer on the loopback address. Resolves once the port is
- *  bound; rejects (EADDRINUSE, …) when it cannot be. */
+ *  bound; rejects (EADDRINUSE, …) when it cannot be.
+ *
+ *  Two overlapping starts (a double Enter, key repeat) used to race: both saw
+ *  `running === undefined`, the second's `stopViewerServer()` ran while the
+ *  first was still inside `listen()`, so the first server was never registered
+ *  and its port could never be stopped. A start now holds a lock until it has
+ *  registered its handle; a second call returns the SAME promise (same
+ *  server) instead of starting another. */
+let starting: Promise<ViewerServer> | undefined;
+
 export async function startViewerServer(options: ViewerServerOptions): Promise<ViewerServer> {
+  if (starting) return starting;
+  starting = startViewerServerUnlocked(options).finally(() => {
+    starting = undefined;
+  });
+  return starting;
+}
+
+async function startViewerServerUnlocked(options: ViewerServerOptions): Promise<ViewerServer> {
   // At most one viewer per session: a second start replaces the first.
   await stopViewerServer();
   const layers = options.durable?.layers ?? [];

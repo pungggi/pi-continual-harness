@@ -199,7 +199,12 @@ function rawSocket(
 }
 
 /** Like rawSocket, but resolves the whole response HEAD (status line plus
- *  headers, up to the blank line) so a test can assert on a header. */
+ *  headers, up to the blank line) so a test can assert on a header.
+ *
+ *  A server that answers and then closes (`Connection: close`) can deliver the
+ *  `data` and `close` events in one turn under load. Resolving on `close`
+ *  right away then raced the data and returned an empty head. So `close` and
+ *  `error` defer by one tick: a `data` event already queued is read first. */
 function rawResponseHead(
   port: number,
   script: (socket: Socket) => void,
@@ -208,20 +213,26 @@ function rawResponseHead(
   return new Promise((resolve) => {
     let settled = false;
     let text = "";
+    let timer: NodeJS.Timeout | undefined;
     const done = (): void => {
       if (settled) return;
       settled = true;
+      if (timer) clearTimeout(timer);
       socket.destroy();
       resolve(text);
+    };
+    const doneNextTick = (): void => {
+      setImmediate(done);
     };
     const socket = connect(port, VIEWER_BIND_HOST, () => script(socket));
     socket.on("data", (data: Buffer) => {
       text += data.toString("utf8");
       if (text.includes("\r\n\r\n")) done();
     });
-    socket.on("error", () => done());
-    socket.on("close", () => done());
-    setTimeout(() => done(), timeoutMs).unref();
+    socket.on("error", doneNextTick);
+    socket.on("close", doneNextTick);
+    timer = setTimeout(done, timeoutMs);
+    timer.unref();
   });
 }
 
@@ -992,6 +1003,33 @@ describe("the server: lifecycle", () => {
     expect((await fetch(`${second.url}/api/items`)).status).toBe(200);
   });
 
+  // Central AI review (HIGH) and review round 2 (finding 4): two starts issued
+  // in the same tick, before the first has registered `running`, raced. The
+  // second's stopViewerServer() ran while the first was still inside listen(),
+  // so the first server was never registered and its port could never be
+  // stopped. A start now holds a lock: both callers get the SAME server.
+  it("two overlapping starts share one server and leak no port", async () => {
+    const a = startViewerServer({
+      port: 0,
+      persist: () => {},
+      slug: "race",
+      crossModelEnabled: true,
+    });
+    const b = startViewerServer({
+      port: 0,
+      persist: () => {},
+      slug: "race",
+      crossModelEnabled: true,
+    });
+    const [first, second] = await Promise.all([a, b]);
+    expect(second).toBe(first); // one server object, not two
+    expect(getViewerServer()).toBe(first);
+    expect((await fetch(`${first.url}/api/items`)).status).toBe(200);
+    await stopViewerServer();
+    // The one port that was opened is really closed afterwards.
+    await expect(fetch(`${first.url}/api/items`)).rejects.toThrow();
+  });
+
   // Review of #67, finding 4: a caller that closes the handle DIRECTLY (not
   // through stopViewerServer) left `running` pointing at a dead server, and
   // the next `/harness serve` reported a URL that no longer listened.
@@ -1013,15 +1051,28 @@ describe("the server: lifecycle", () => {
     // The cut-off path must also END the connection: the unread rest of the
     // body would otherwise be parsed by a keep-alive client as its next
     // request (review round 2 of #67).
+    //
+    // The client writes its chunks one at a time (each after the previous
+    // write's callback) and STOPS as soon as the server has answered. Writing
+    // all 768 KiB up front into a socket the server closes after the 413 made
+    // the pending write surface as ECONNRESET before the response was read:
+    // a load-dependent flake, not a server bug.
     const head = await rawResponseHead(
       port,
       (socket) => {
         socket.write(
           `POST /api/action HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nContent-Type: application/json\r\nContent-Length: ${MAX_DRAIN_BYTES + 400_000}\r\n\r\n`,
         );
-        // Well past the cap: the server must cut the drain off, not wait for EOF.
         const chunk = "x".repeat(64 * 1024);
-        for (let i = 0; i < 12; i++) socket.write(chunk);
+        let answered = false;
+        socket.on("data", () => {
+          answered = true;
+        });
+        const writeNext = (i: number): void => {
+          if (answered || i >= 12) return; // well past the cap: enough sent
+          socket.write(chunk, () => writeNext(i + 1));
+        };
+        writeNext(0);
       },
       4000,
     );

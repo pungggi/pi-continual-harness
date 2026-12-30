@@ -58,6 +58,11 @@ Hardening from the independent review of the viewer (all with a regression
   `MAX_DRAIN_BYTES` (256 KiB surplus), the request's listeners are released,
   and the client gets its 413 over a connection that is then closed, so a
   keep-alive client cannot read the unread body as its next request.
+- **Two overlapping starts share one server.** A double Enter or key repeat
+  could issue two `/harness serve` before the first had registered its handle;
+  the second then replaced a server that was never recorded, leaving a port
+  that could not be stopped. A start now holds a lock and the second caller
+  gets the same server.
 - **A direct `close()` clears the running-server handle.** A caller that closed
   the viewer's handle directly left the next `/harness serve` reporting a URL
   that no longer listened.
