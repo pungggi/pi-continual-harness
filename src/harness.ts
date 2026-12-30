@@ -668,6 +668,10 @@ function positiveNumberFlagValue(rest: string[], flag: string): number | undefin
 function portFlagValue(rest: string[], flag: string): number | undefined | "invalid" {
   const i = rest.indexOf(flag);
   if (i < 0) return undefined;
+  // The SAME value twice (`--port 8000 --port 8000`) slips past checkRest AND
+  // positionals(): both skip the second `8000` because the value is in the
+  // skip set. Only a count of the flag itself catches it (review round 2).
+  if (flagCount(rest, flag) > 1) return "invalid";
   const v = rest[i + 1];
   if (v === undefined || !/^\d{1,5}$/.test(v) || Number(v) > 65535) return "invalid";
   return Number(v);

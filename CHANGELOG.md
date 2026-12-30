@@ -55,15 +55,18 @@ Hardening from the independent review of the viewer (all with a regression
 - **An oversized request body is drained only up to a cap.** Past the 64 KiB
   action limit the rest of the body was read without end, so a hostile local
   stream could pin the handler until the socket timed out. The drain stops at
-  `MAX_DRAIN_BYTES` (256 KiB surplus) and the client still gets its 413.
+  `MAX_DRAIN_BYTES` (256 KiB surplus), the request's listeners are released,
+  and the client gets its 413 over a connection that is then closed, so a
+  keep-alive client cannot read the unread body as its next request.
 - **A direct `close()` clears the running-server handle.** A caller that closed
   the viewer's handle directly left the next `/harness serve` reporting a URL
   that no longer listened.
 - **A query string keeps a raw `?`.** `split("?", 2)` cut a search like
   `q=a?b` down to `a`.
-- **A doubled `--host` is refused.** It started the viewer silently on the
-  first address; the flag is now invalid when given twice (`--port` was never
-  affected: its second occurrence already surfaced as an unexpected positional).
+- **A doubled `--host` or `--port` is refused.** A doubled `--host` started
+  the viewer silently on the first address. A doubled `--port` with two
+  different values was already caught as an unexpected argument, but the SAME
+  port twice slipped through. Both flags are now invalid when given twice.
 - **`move` accepts exactly one slash in a model key.** The key pattern let
   `a/b/c` through although its contract says `provider/id`.
 - **An importance read from a layer file is clamped to [0,1]** with the live

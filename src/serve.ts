@@ -220,11 +220,18 @@ export function performAction(action: ViewerAction, ctx: ActionContext): ActionR
 // ---- HTTP ----------------------------------------------------------------------------
 
 class HttpError extends Error {
+  /** The response must end the connection: used when the request body was
+   *  cut off mid-stream, so a keep-alive client cannot read the unread rest
+   *  of that body as its next request (review round 2 of #67). */
+  readonly closeConnection: boolean;
+
   constructor(
     readonly status: number,
     message: string,
+    opts: { closeConnection?: boolean } = {},
   ) {
     super(message);
+    this.closeConnection = opts.closeConnection === true;
   }
 }
 
@@ -237,25 +244,37 @@ interface RequestContext extends ActionContext {
   onError: ((message: string) => void) | undefined;
 }
 
-function send(res: ServerResponse, status: number, contentType: string, body: string): void {
+function send(
+  res: ServerResponse,
+  status: number,
+  contentType: string,
+  body: string,
+  closeConnection = false,
+): void {
   // The client went away mid-request: there is nobody to answer.
   if (res.destroyed) return;
   res.writeHead(status, {
     ...BASE_HEADERS,
     "Content-Type": contentType,
     "Content-Length": Buffer.byteLength(body),
+    ...(closeConnection ? { Connection: "close" } : {}),
   });
   res.end(body);
 }
 
-const sendJson = (res: ServerResponse, status: number, body: unknown): void =>
-  send(res, status, JSON_TYPE, toJsonSafe(body));
+const sendJson = (
+  res: ServerResponse,
+  status: number,
+  body: unknown,
+  closeConnection = false,
+): void => send(res, status, JSON_TYPE, toJsonSafe(body), closeConnection);
 
 async function readBody(req: IncomingMessage): Promise<unknown> {
   const chunks: Buffer[] = [];
   let size = 0;
   let drained = 0;
   let tooLarge = false;
+  let cutOff = false;
   // Detach the iterator without tearing the socket down: the response must
   // still reach the client, so `req.destroy()` is NOT an option here.
   const iterator = req[Symbol.asyncIterator]();
@@ -270,7 +289,10 @@ async function readBody(req: IncomingMessage): Promise<unknown> {
         // socket times out (review of #67). Past the drain cap the rest of
         // the body is ignored and the 413 goes out over the open socket.
         drained += buf.length;
-        if (drained > MAX_DRAIN_BYTES) break;
+        if (drained > MAX_DRAIN_BYTES) {
+          cutOff = true;
+          break;
+        }
         continue;
       }
       size += buf.length;
@@ -284,11 +306,21 @@ async function readBody(req: IncomingMessage): Promise<unknown> {
   } catch (err) {
     if (tooLarge) {
       // The cut-off was ours (drain cap): the verdict is already 413, not 400.
-      throw new HttpError(413, `body larger than ${MAX_ACTION_BODY_BYTES} bytes`);
+      throw new HttpError(413, `body larger than ${MAX_ACTION_BODY_BYTES} bytes`, {
+        closeConnection: true,
+      });
     }
     throw new HttpError(400, `request body aborted (${(err as Error).message})`);
+  } finally {
+    // Always release the stream's listeners. Leaving the loop without this
+    // kept four listeners (`close`/`end`/`error`/`readable`) on the request.
+    if (cutOff) await iterator.return?.();
   }
-  if (tooLarge) throw new HttpError(413, `body larger than ${MAX_ACTION_BODY_BYTES} bytes`);
+  if (tooLarge) {
+    throw new HttpError(413, `body larger than ${MAX_ACTION_BODY_BYTES} bytes`, {
+      closeConnection: cutOff,
+    });
+  }
   try {
     return JSON.parse(Buffer.concat(chunks).toString("utf8"));
   } catch {
@@ -379,7 +411,12 @@ async function handle(
   } catch (err) {
     const status = refusedStatus(err);
     if (status !== undefined) {
-      sendJson(res, status, { ok: false, error: (err as Error).message });
+      sendJson(
+        res,
+        status,
+        { ok: false, error: (err as Error).message },
+        err instanceof HttpError && err.closeConnection,
+      );
       return;
     }
     // A bug in the read path (a corrupt live item), not a refused request.

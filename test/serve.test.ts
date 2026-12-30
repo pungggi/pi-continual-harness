@@ -176,16 +176,52 @@ function rawSocket(
 ): Promise<string | undefined> {
   return new Promise((resolve) => {
     let settled = false;
-    const done = (value: string | undefined): void => {
+    // A response that already arrived wins over a later socket error: when the
+    // server answers 413 with `Connection: close` while the client is still
+    // writing an oversized body, the pending write can surface as ECONNRESET /
+    // EPIPE right after the data event. Discarding the data then made this a
+    // load-dependent flake.
+    let firstLine: string | undefined;
+    const done = (): void => {
       if (settled) return;
       settled = true;
       socket.destroy();
-      resolve(value);
+      resolve(firstLine);
     };
     const socket = connect(port, VIEWER_BIND_HOST, () => script(socket));
-    socket.once("data", (data: Buffer) => done(data.toString("utf8").split("\r\n")[0]));
-    socket.on("error", () => done(undefined));
-    setTimeout(() => done(undefined), timeoutMs).unref();
+    socket.on("data", (data: Buffer) => {
+      firstLine ??= data.toString("utf8").split("\r\n")[0];
+      done();
+    });
+    socket.on("error", () => done());
+    setTimeout(() => done(), timeoutMs).unref();
+  });
+}
+
+/** Like rawSocket, but resolves the whole response HEAD (status line plus
+ *  headers, up to the blank line) so a test can assert on a header. */
+function rawResponseHead(
+  port: number,
+  script: (socket: Socket) => void,
+  timeoutMs = 2000,
+): Promise<string> {
+  return new Promise((resolve) => {
+    let settled = false;
+    let text = "";
+    const done = (): void => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      resolve(text);
+    };
+    const socket = connect(port, VIEWER_BIND_HOST, () => script(socket));
+    socket.on("data", (data: Buffer) => {
+      text += data.toString("utf8");
+      if (text.includes("\r\n\r\n")) done();
+    });
+    socket.on("error", () => done());
+    socket.on("close", () => done());
+    setTimeout(() => done(), timeoutMs).unref();
   });
 }
 
@@ -974,7 +1010,10 @@ describe("the server: lifecycle", () => {
   // timed out. The drain now stops at MAX_DRAIN_BYTES and the request ends.
   it("stops draining an oversized body at the cap and still answers 413", async () => {
     const { port, calls } = await start();
-    const status = await rawSocket(
+    // The cut-off path must also END the connection: the unread rest of the
+    // body would otherwise be parsed by a keep-alive client as its next
+    // request (review round 2 of #67).
+    const head = await rawResponseHead(
       port,
       (socket) => {
         socket.write(
@@ -986,7 +1025,8 @@ describe("the server: lifecycle", () => {
       },
       4000,
     );
-    expect(status).toBe("HTTP/1.1 413 Payload Too Large");
+    expect(head.split("\r\n")[0]).toBe("HTTP/1.1 413 Payload Too Large");
+    expect(head.toLowerCase()).toContain("connection: close");
     expect(calls).toHaveLength(0);
   }, 6000);
 
@@ -1077,10 +1117,15 @@ describe("/harness serve (the command)", () => {
     ["serve --host", /--host <value>/],
     ["serve --host 0.0.0.0", /refusing to bind to "0\.0\.0\.0"/],
     ["serve --host ::1", /refusing to bind to "::1"/],
-    // Review of #67, finding 8, split in two: a doubled --PORT was never a bug
-    // (checkRest claims the first value, the second shows up as a positional),
-    // but a doubled --HOST started the viewer silently on the first value.
+    // Review of #67, finding 8: a value flag given twice never starts the viewer.
+    // Different values were already caught as an unexpected positional; the
+    // SAME value twice slipped through every skip-set (round 2).
+    // Review of #67, finding 8: a value flag given twice never starts the viewer.
+    // Different values: checkRest rejects the second as an unexpected positional
+    // BEFORE the value is read. The SAME value twice slipped past every skip
+    // set (round 2) and is now caught by flagCount inside portFlagValue.
     ["serve --port 8000 --port 9000", /unexpected argument: 9000/],
+    ["serve --port 8000 --port 8000", /--port expects a port number/],
     ["serve --host 127.0.0.1 --host 127.0.0.1", /--host expects an address/],
     ["serve --bogus", /unexpected argument\(s\): --bogus/],
     ["serve stop extra", /at most 1 stop/],
