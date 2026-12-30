@@ -901,6 +901,28 @@ describe("the server: write side", () => {
     expect(item("h_live_1")!.importance).toBe(0.5);
   });
 
+  // The SAME hang-up, but after the 64 KiB cap: the verdict is already 413,
+  // not 400. This is the `catch` branch in readBody that would otherwise be
+  // untested (it kept serve.ts below the 100 % statement gate in CI).
+  it("a client that hangs up AFTER the cap is a 413, not a 400, and hurts nothing", async () => {
+    const { url, port, calls } = await start();
+    await new Promise<void>((resolve) => {
+      const socket = connect(port, VIEWER_BIND_HOST, () => {
+        socket.write(
+          `POST /api/action HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nContent-Type: application/json\r\nOrigin: http://127.0.0.1:${port}\r\nContent-Length: ${MAX_DRAIN_BYTES + 400_000}\r\n\r\n`,
+        );
+        // Over the cap in one go (tooLarge turns true), then vanish before
+        // the drain cap is reached: the iterator's next() rejects.
+        socket.write("x".repeat(80 * 1024), () => socket.destroy());
+      });
+      socket.on("close", () => resolve());
+      socket.on("error", () => undefined);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect((await getJson(url)).status).toBe(200); // the server is intact
+    expect(calls).toHaveLength(0); // and nothing was applied
+  });
+
   it("an oversized body that arrives in several chunks is drained, then refused with 413", async () => {
     const { port, calls } = await start();
     const status = await rawSocket(port, (socket) => {
