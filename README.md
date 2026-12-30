@@ -75,6 +75,9 @@ Durable I/O (round-trip with pi-reflect):
 /harness status                  # counts + durable layer presence/mtime
 /harness list [-f] [--kind <kind>] [--scope <global|project|all>] [--audience <shared|model>]
                                   # read items — compact rows, -f = full text + evidence
+/harness serve [--port <n>] [--durable] [--include-inactive] [--no-evidence]
+                                  # store viewer in the browser: read + keep/drop/edit/move/delete (127.0.0.1 only)
+/harness serve stop              # shut the viewer down
 /harness export [path]           # layered export (or full snapshot to a path)
 /harness export-corpus [path]    # calibration corpus JSONL for pi-reflex (local-only; dedupe pairs + lifecycle)
 /harness import [--prune] [path] # layered import (or single file from a path)
@@ -91,8 +94,9 @@ Durable I/O (round-trip with pi-reflect):
 ```
 
 Subcommands, flags (`-f` included), `--kind`/`--model`/`--from`/`--scope`/
-`--audience` values, `move` scopes, and `keep`/`drop`/`move`/`propose-issue` item
-ids all autocomplete in the TUI as you type after `/harness `.
+`--audience` values, `move` scopes, `serve stop`, and
+`keep`/`drop`/`move`/`propose-issue` item ids all autocomplete in the TUI as
+you type after `/harness `.
 
 **Durable layers.** Every item carries its own durable scope: `global`
 (the shared `~/.pi/agent/harness-state.md`) or `project`
@@ -155,6 +159,61 @@ the current numbers, including Pi's codemode line (739 and 146).
 
 Active items are injected into the system prompt each turn as a structured
 block, appended to (never replacing) the base prompt.
+
+### Store viewer (`/harness serve`)
+
+```
+/harness serve                                   # free port, URL printed
+/harness serve --port 8765 --durable             # fixed port; every project's layer files, read-only
+/harness serve --include-inactive --no-evidence  # inactive items in, evidence text out
+/harness serve stop                              # shut it down
+```
+
+`/harness serve` starts a small HTTP server inside the running pi session
+and prints its URL, `http://127.0.0.1:<port>`. Open it in a browser: pi
+offers extensions no hook that opens one, and `--no-open` is accepted only
+to keep the command line stable. The page lists the store with search,
+filters (kind, scope, project, audience, model, trust, status, source,
+topic), six sort orders, grouping, and a detail row per item (full text,
+evidence, check, support, timestamps). Reload shows the live store.
+
+**Writes go through the store, never around it.** Every action is one
+`applyDeltas` batch over the session's own persistence, exactly like a slash
+command: it lands on the session branch as an audited `harness-state` entry
+and `/tree` undoes it. That is what keeps the viewer from becoming a second,
+untracked way to change state.
+
+- **Keep / Drop**: importance ±0.1, counted in the item's `keeps` / `drops`
+  (the same effect as `/harness keep|drop`).
+- **Edit**: rewrites the content. The evidence stays, and so does the trust
+  class: a trusted item stays trusted, an agent-authored one stays
+  unverified.
+- **Move** (with `crossModel.enabled: true`): switches the audience to
+  `shared` or `model`, and optionally the owner model. With the feature off
+  the action is refused with the message `/harness share` shows.
+- **Delete**: agent-authored items only. An owner-authored item is refused
+  with a note to drop it from a session, so a stray click in a browser tab
+  cannot remove a trusted note.
+
+Safety rules, each pinned by `test/serve.test.ts`:
+
+- **Loopback only**: the server binds `127.0.0.1`; `--host` accepts no other
+  value.
+- **Host check**: every request must name `127.0.0.1`, `localhost` or
+  `[::1]` with the server's port. This blocks DNS rebinding.
+- **POST checks**: a write needs `Content-Type: application/json` and a
+  same-origin (or absent) `Origin`, at most 64 KiB, and no unknown field.
+- **Read-only GET**: no GET mutates, and the page's CSP is
+  `default-src 'none'` plus the inline script, inline styles and
+  `connect-src 'self'`.
+
+`--durable` adds read-only rows for items that exist only in the durable
+layer files (other projects, or not yet imported): they carry approximate
+dates decoded from the id and answer 405 to every write. The layer files are
+read once at start, so run `/harness serve stop` and `serve` again after a
+`/harness export`. A second `/harness serve` while one runs reuses the
+server and repeats its URL; the new flags are ignored. The server also stops
+when the session ends.
 
 ## Composing with pi-mem
 
@@ -943,7 +1002,7 @@ implementation on first `propose()`) directly into
 
 ## Status
 
-0.29.x. Requires **pi ≥ 1.2.0** (tool schemas are plain JSON Schema, so pi
+0.30.x. Requires **pi ≥ 1.2.0** (tool schemas are plain JSON Schema, so pi
 1.5's move to `@earendil-works/pi-schema` argument validation needs no
 migration; developed and tested against pi 1.5). Implemented:
 
@@ -955,6 +1014,10 @@ migration; developed and tested against pi 1.5). Implemented:
   both layers.
 - Importance hygiene: `/harness prune [--decay <days>]` and `/harness keep|drop
   <id>`.
+- **Local store viewer** (`/harness serve`): browse and edit the store in a
+  browser (keep / drop / edit / move / delete), on `127.0.0.1` only, every
+  write an audited store mutation (see
+  [Store viewer](#store-viewer-harness-serve)).
 - **pi-mem composition**: `/harness push-mem [--all|--kind|--model]` steers the agent
   to persist active items into pi-mem (soft-fail; no dependency).
 - **Opt-in durable sync** (`"autoImport": true`): session_start layered

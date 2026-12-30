@@ -10,6 +10,38 @@ the git tags (`git tag -l`) and the [GitHub release history](https://github.com/
 
 ## [Unreleased]
 
+## [0.30.0] - 2026-12-30
+
+### Added
+
+- **`/harness serve`: a local store viewer with write access.** The command
+  starts an HTTP server inside the running pi session and prints its URL
+  (`http://127.0.0.1:<port>`; pi offers extensions no hook that opens a
+  browser). The page lists the live store with search, filters, six sort
+  orders, grouping and a detail row per item.
+  - Flags: `--port <n>` (0 lets the OS pick), `--host` (`127.0.0.1` is the
+    only value it binds), `--durable` (read-only rows from every project's
+    layer file, with approximate dates), `--include-inactive`,
+    `--no-evidence`, `--no-open`.
+  - Write actions. Each is one audited `applyDeltas` batch over the session's
+    own persistence (a `harness-state` entry with its `MutationAudit`, undone
+    by `/tree`): **keep** / **drop** (importance ±0.1, counted in
+    `keeps` / `drops`), **edit** (content only: evidence and trust are
+    unchanged), **move** (audience `shared` or `model`, optional owner model;
+    refused with 409 while `crossModel.enabled` is `false`), **delete**
+    (agent-authored items only: an owner-authored item is refused with 403
+    and a pointer to drop it from a session).
+  - Loopback only. The server binds `127.0.0.1` and every request's `Host`
+    header must name it (the DNS-rebinding guard). A write needs
+    `Content-Type: application/json` and a same-origin or absent `Origin`,
+    bodies are capped at 64 KiB and validated field by field, and no GET
+    mutates.
+  - `/harness serve stop` shuts the server down; the `session_shutdown` hook
+    closes it when the session ends. A second `/harness serve` while one
+    runs reuses it and repeats its URL.
+  - New modules `src/viewer.ts`, `src/viewer-page.ts` and `src/serve.ts`, each
+    held at 100 % statement coverage.
+
 ### Changed
 
 - **`engines.node` is now `>=22.19.0`** (was `>=20.0.0`). The locked dependencies,
