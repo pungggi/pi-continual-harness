@@ -168,6 +168,22 @@ export function clamp(n: number): number {
   return Math.max(0, Math.min(1, n));
 }
 
+/** The largest time a JS `Date` can hold (±8,640,000,000,000,000 ms, about
+ *  ±273,790 years). Exported so the viewer's id-prefix date and the store's
+ *  snapshot timestamps share ONE bound (issue #71). */
+export const MAX_DATE_MS = 8_640_000_000_000_000;
+
+/** A timestamp read from disk (a snapshot entry or a durable `support:` line),
+ *  kept only when it is a real time inside the `Date` range; anything else
+ *  (NaN, negative, 1e300) degrades to `fallback`. A finite number beyond the
+ *  range is NOT harmless: `new Date(ms).toISOString()` throws on it, which
+ *  500ed `group=date-day` and broke the viewer page (issue #71). */
+function saneTime(value: unknown, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 && value <= MAX_DATE_MS
+    ? value
+    : fallback;
+}
+
 /** Options of applyOne / applyDeltas. */
 interface ApplyOptions {
   /** The WRITING SURFACE's trust class (see applyOne). */
@@ -455,8 +471,8 @@ function normalizeItem(raw: unknown): HarnessItem | undefined {
     ),
     active: typeof i.active === "boolean" ? i.active : true,
     ownerModel: typeof i.ownerModel === "string" ? i.ownerModel : "",
-    createdAt: typeof i.createdAt === "number" && Number.isFinite(i.createdAt) ? i.createdAt : now,
-    updatedAt: typeof i.updatedAt === "number" && Number.isFinite(i.updatedAt) ? i.updatedAt : now,
+    createdAt: saneTime(i.createdAt, now),
+    updatedAt: saneTime(i.updatedAt, now),
     scope: "global",
   };
   if (i.scope === "project" && i.project) {
@@ -821,13 +837,13 @@ export function parseSupport(line: string): SupportInfo | undefined {
     const lc = tok.match(/^last-cited=(.+)$/);
     if (lc) {
       const t = Date.parse(lc[1]!);
-      if (Number.isFinite(t)) out.lastCitedAt = t;
+      if (saneTime(t, 0) > 0) out.lastCitedAt = t;
       continue;
     }
     const ck = tok.match(/^last-check=(.+)$/);
     if (ck) {
       const t = Date.parse(ck[1]!);
-      if (Number.isFinite(t)) out.lastCheckAt = t;
+      if (saneTime(t, 0) > 0) out.lastCheckAt = t;
       continue;
     }
     const ok = tok.match(/^last-check-ok=(true|false)$/);
