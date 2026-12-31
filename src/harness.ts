@@ -95,6 +95,7 @@ import {
   startViewerServer,
   stopViewerServer,
   VIEWER_BIND_HOST,
+  type ViewerServer,
 } from "./serve.js";
 
 /** One row of the /harness subcommand menu (label = name, value = name). */
@@ -1721,7 +1722,17 @@ const VIEWER_STATUS_KEY = "harness-viewer";
  *  A second `/harness serve` while one runs REUSES the running server and
  *  repeats its URL — the flags of the second call are ignored and the message
  *  says so. Reuse never leaves a half-closed socket or a tab pointing at a
- *  dead port behind; `/harness serve stop` comes first to change flags. */
+ *  dead port behind; `/harness serve stop` comes first to change flags.
+ *  That reuse also covers a second call that arrives while a first one is
+ *  still awaiting its config: the check is repeated right before the start
+ *  (issue #72). */
+function notifyAlreadyRunning(ctx: ExtensionCommandContext, server: ViewerServer): void {
+  ctx.ui.notify(
+    `Store viewer already running at ${server.url} (started with: ${server.flags.join(" ") || "no flags"}). The flags of this call were ignored — run /harness serve stop first to change them.`,
+    "warning",
+  );
+}
+
 async function handleServe(
   pi: ExtensionAPI,
   ctx: ExtensionCommandContext,
@@ -1767,12 +1778,14 @@ async function handleServe(
     );
     return;
   }
+  // Issue #72: the check here and the start further down are up to two awaits
+  // apart (`loadConfig`, `loadDurableLayers`). Two calls that both pass THIS
+  // check before either reaches the start would both start a server; the
+  // second then retires the first, whose URL was already printed. The check
+  // is therefore repeated right before the start, below.
   const running = getViewerServer();
   if (running) {
-    ctx.ui.notify(
-      `Store viewer already running at ${running.url} (started with: ${running.flags.join(" ") || "no flags"}). The flags of this call were ignored — run /harness serve stop first to change them.`,
-      "warning",
-    );
+    notifyAlreadyRunning(ctx, running);
     return;
   }
   ctx.ui.setStatus(VIEWER_STATUS_KEY, "Starting store viewer…");
@@ -1784,6 +1797,17 @@ async function handleServe(
     const durable = rest.includes("--durable")
       ? await loadDurableLayers(defaultLayerPaths())
       : undefined;
+    // Second look (issue #72): another `/harness serve` may have finished while
+    // this call was awaiting above. Its server is up and its URL was printed;
+    // starting another one would retire it and leave that URL dead. Report the
+    // running one instead and drop this call's flags, exactly like the early
+    // check above does.
+    const meanwhile = getViewerServer();
+    if (meanwhile) {
+      ctx.ui.setStatus(VIEWER_STATUS_KEY, undefined);
+      notifyAlreadyRunning(ctx, meanwhile);
+      return;
+    }
     const server = await startViewerServer({
       persist: makePersist(pi),
       slug: projectSlug(ctx.cwd),
