@@ -1074,27 +1074,23 @@ describe("the server: lifecycle", () => {
     // body would otherwise be parsed by a keep-alive client as its next
     // request (review round 2 of #67).
     //
-    // The client writes its chunks one at a time (each after the previous
-    // write's callback) and STOPS as soon as the server has answered. Writing
-    // all 768 KiB up front into a socket the server closes after the 413 made
-    // the pending write surface as ECONNRESET before the response was read:
-    // a load-dependent flake, not a server bug.
+    // Deterministic since the 2026-12-31 flake: the client sends a FIXED
+    // amount (just past the drain cap) in ONE write and then only reads. The
+    // earlier version pushed chunk after chunk from write callbacks without
+    // waiting for the answer; under suite load it had written all 768 KiB before
+    // the server replied, and the server's `Connection: close` then reset the
+    // socket while a write was still pending, so the client never saw the 413.
     const head = await rawResponseHead(
       port,
       (socket) => {
         socket.write(
           `POST /api/action HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nContent-Type: application/json\r\nContent-Length: ${MAX_DRAIN_BYTES + 400_000}\r\n\r\n`,
         );
-        const chunk = "x".repeat(64 * 1024);
-        let answered = false;
-        socket.on("data", () => {
-          answered = true;
-        });
-        const writeNext = (i: number): void => {
-          if (answered || i >= 12) return; // well past the cap: enough sent
-          socket.write(chunk, () => writeNext(i + 1));
-        };
-        writeNext(0);
+        // Past the 64 KiB cap AND past the drain cap, but finite. The server
+        // reads 64 KiB (size), then drains up to MAX_DRAIN_BYTES (256 KiB), and
+        // cuts off only when `drained > MAX_DRAIN_BYTES`: it needs MORE than
+        // 320 KiB before it stops. 512 KiB clears that with margin.
+        socket.write("x".repeat(512 * 1024));
       },
       4000,
     );
