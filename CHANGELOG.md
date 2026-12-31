@@ -10,6 +10,16 @@ the git tags (`git tag -l`) and the [GitHub release history](https://github.com/
 
 ## [Unreleased]
 
+### Fixed
+
+- **`/harness serve` invoked twice within a few milliseconds no longer leaves a
+  dead URL behind.** The command checked for a running viewer, then awaited
+  (config, durable layers), then started. A viewer that got registered during
+  those awaits was retired by this call's start, although its URL had already
+  been printed. The check is now repeated right before the start; the running
+  viewer is reported and this call's flags are ignored, as with a second
+  `/harness serve` at any later time (#72).
+
 ### Changed
 
 - **`engines.node` is now `>=22.19.0`** (was `>=20.0.0`). The locked dependencies,

@@ -1229,6 +1229,44 @@ describe("/harness serve (the command)", () => {
     expect(again.msg).toMatch(/flags of this call were ignored/);
   });
 
+  // Issue #72: `handleServe` checks for a running viewer, then awaits
+  // (`loadConfig`, `loadDurableLayers`), then starts. A server that gets
+  // registered DURING those awaits used to be retired by this call's start,
+  // leaving the URL it had already printed dead. The check is repeated right
+  // before the start. The window is about a millisecond, so the test opens it
+  // on purpose: with a COLD config cache `loadConfig` really reads the file, and
+  // one macrotask later `handleServe` is parked in that await. (With a warm
+  // cache `handleServe` reaches `startViewerServer` first and the direct call
+  // merely joins its lock, which is the already-covered overlapping case.)
+  it("a server registered while serve is still awaiting is reused, not replaced", async () => {
+    const f = makeFakePi([]);
+    // The port is chosen BEFORE the race: `freePort()` awaits.
+    const port = await freePort();
+    resetConfigCache();
+    // Not awaited: handleServe passes its first check and parks in loadConfig().
+    const pending = runHarnessCommand(f.pi, "serve --no-evidence", f.ctx() as never);
+    // One macrotask: handleServe is now inside the cold config read.
+    await new Promise((resolve) => setImmediate(resolve));
+    // This server is fully registered before handleServe gets past its awaits.
+    const direct = await startViewerServer({
+      port,
+      persist: () => {},
+      slug: "app",
+      crossModelEnabled: true,
+      flags: ["--durable"],
+    });
+    await pending;
+    // The direct server is still the registered one; serve did not replace it.
+    expect(getViewerServer()).toBe(direct);
+    expect((await fetch(`${direct.url}/api/items`)).status).toBe(200);
+    // And serve said so, with the same message as the early check, and did not
+    // print a URL of its own.
+    const last = f.notifications.at(-1)!;
+    expect(last.level).toBe("warning");
+    expect(last.msg).toContain(`already running at ${direct.url} (started with: --durable)`);
+    expect(f.notifications.filter((n) => n.level === "info")).toHaveLength(0);
+  });
+
   it.each([
     ["serve foo", /unexpected argument: foo/],
     ["serve --port abc", /--port expects a port number/],
