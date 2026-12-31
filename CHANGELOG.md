@@ -17,6 +17,19 @@ the git tags (`git tag -l`) and the [GitHub release history](https://github.com/
   Node 22.19 or newer. An install on Node 20 now fails with a clear message instead of
   breaking at run time.
 
+## [0.30.1] - 2026-12-31
+
+### Fixed
+
+- **Stopping the viewer during a start now waits for that start.** `stopViewerServer()`
+  only looked at the registered handle; a stop while a start was still binding
+  reported "nothing running", and the server then registered and outlived the
+  session. `session_shutdown` hit exactly that window.
+- **A replacement that cannot bind leaves the running viewer in place.** A new
+  start on a taken port stopped the healthy previous server before it tried to
+  listen. The previous server is now retired only after the new one is bound and
+  put back on failure.
+
 ## [0.30.0] - 2026-12-30
 
 ### Added

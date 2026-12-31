@@ -1114,6 +1114,53 @@ describe("the server: lifecycle", () => {
     expect(getViewerServer()).toBeUndefined();
     await new Promise((resolve) => blocker.close(() => resolve(undefined)));
   });
+
+  // Post-release review of 0.30.0 (Claude, finding 4): a replacement start that
+  // could not bind (`--port` taken) stopped the HEALTHY running viewer first,
+  // because stopViewerServer() ran before listen(). The previous server is now
+  // retired only after the new one is bound, and put back on failure.
+  it("a replacement that cannot bind leaves the running viewer in place", async () => {
+    const running = await start();
+    const blocker = netServer();
+    const takenPort = await new Promise<number>((resolve) =>
+      blocker.listen(0, "127.0.0.1", () => resolve((blocker.address() as { port: number }).port)),
+    );
+    await expect(
+      startViewerServer({
+        persist: () => {},
+        slug: "app",
+        crossModelEnabled: true,
+        port: takenPort,
+      }),
+    ).rejects.toThrow(/EADDRINUSE/);
+    // The healthy viewer survived and is still the registered one.
+    expect(getViewerServer()).toBe(running.server);
+    expect((await fetch(`${running.url}/api/items`)).status).toBe(200);
+    await new Promise((resolve) => blocker.close(() => resolve(undefined)));
+  });
+
+  // Post-release review of 0.30.0 (Claude, finding 3): stopViewerServer() only
+  // looked at `running`. A stop DURING a start (before the handle registered)
+  // returned false, and the server then registered and outlived the session
+  // (session_shutdown hit exactly that). A stop now waits for an in-flight start.
+  it("stop during an in-flight start waits for it and then closes it", async () => {
+    const opened: string[] = [];
+    const inFlight = startViewerServer({
+      port: 0,
+      persist: () => {},
+      slug: "race",
+      crossModelEnabled: true,
+      open: (url) => opened.push(url),
+    });
+    // Stop BEFORE the start has resolved: it must not report "nothing running".
+    const stopped = stopViewerServer();
+    await inFlight;
+    expect(await stopped).toBe(true);
+    expect(getViewerServer()).toBeUndefined();
+    expect(opened).toHaveLength(1);
+    const url = opened[0]!;
+    await expect(fetch(`${url}/api/items`)).rejects.toThrow();
+  });
 });
 
 describe("/harness serve (the command)", () => {
