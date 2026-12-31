@@ -1634,6 +1634,67 @@ describe("recreate stamping (tombstones integration)", () => {
     expect(asCreate(recreated).item.support?.recreates).toBe(1);
   });
 
+  // Issue #68: the delete's tombstone used to be recorded INSIDE applyOne,
+  // before applyDeltas persisted the batch. A persist that then threw rolled
+  // the items back into existence but left the tombstone in place, so a later
+  // near-identical create inherited a recreate count from a delete that never
+  // happened. The tombstone is now recorded only after persist succeeded.
+  it("a delete whose persist throws leaves NO tombstone and keeps the item", () => {
+    const persist = vi.fn();
+    const [created] = applyDeltas(
+      [
+        {
+          op: "create",
+          kind: "memory",
+          content: "always run pnpm check before commit",
+          evidence: "e",
+        },
+      ],
+      persist,
+    );
+    const id = asCreate(created).item.id;
+    expect(listTombstones()).toHaveLength(0);
+
+    const failing = vi.fn(() => {
+      throw new Error("appendEntry failed: session file is read-only");
+    });
+    expect(() => applyDeltas([{ op: "delete", id, reason: "r" }], failing)).toThrow(
+      "appendEntry failed: session file is read-only",
+    );
+    // Rolled back on every front: the item, AND the tombstone store.
+    expect(listItems().map((i) => i.id)).toEqual([id]);
+    expect(listTombstones()).toHaveLength(0);
+
+    // The property the issue is about: a later near-identical create is NOT a
+    // recreate, because nothing was ever deleted.
+    const [again] = applyDeltas(
+      [
+        {
+          op: "create",
+          kind: "memory",
+          content: "Always run pnpm check before committing!",
+          evidence: "e",
+        },
+      ],
+      persist,
+    );
+    expect(asCreate(again).item.support?.recreates).toBeUndefined();
+  });
+
+  it("a delete whose persist succeeds records exactly one tombstone", () => {
+    const persist = vi.fn();
+    const [created] = applyDeltas(
+      [{ op: "create", kind: "memory", content: "gone for good", evidence: "e" }],
+      persist,
+    );
+    const id = asCreate(created).item.id;
+    applyDeltas([{ op: "delete", id, reason: "r" }], persist);
+    expect(persist).toHaveBeenCalledTimes(2);
+    expect(listItems().map((i) => i.id)).not.toContain(id);
+    expect(listTombstones()).toHaveLength(1);
+    expect(listTombstones()[0]!.kind).toBe("memory");
+  });
+
   it("an unrelated create gets no recreate stamp", () => {
     const persist = vi.fn();
     applyDeltas(

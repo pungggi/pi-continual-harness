@@ -202,6 +202,12 @@ interface ApplyOptions {
 interface AppliedWithOp {
   applied: AppliedDelta;
   op: MutationOp;
+  /** A delete's tombstone input, carried OUT of applyOne so the batch can
+   *  record it only after `persist` succeeded. Recorded inside applyOne, a
+   *  failed persist rolled the items back but left the tombstone in place:
+   *  a later near-identical create was then treated as a recreate of an item
+   *  that still exists (issue #68). */
+  removal?: Parameters<typeof recordRemoval>[0];
 }
 
 /** Apply a single delta against the in-memory state. Does not persist.
@@ -325,17 +331,11 @@ function applyOne(delta: Delta, actorModel?: string, opts?: ApplyOptions): Appli
   const idx = state.items.findIndex((i) => i.id === delta.id);
   if (idx < 0) throw new Error(`delete: no item with id ${delta.id}`);
   assertOwnsItem("delete", delta.id, state.items[idx]!, actorModel, opts?.strictOwnership);
-  // Tombstone the removal (recreate detection): kind + content + whatever
+  // Collect the tombstone input (recreate detection): kind + content + whatever
   // recreate count the lineage already had, so a later near-identical create
-  // carries the FULL history (see tombstones.ts).
+  // carries the FULL history (see tombstones.ts). applyDeltas records it once
+  // the batch has persisted (issue #68).
   const removed = state.items[idx]!;
-  recordRemoval([
-    {
-      kind: removed.kind,
-      content: removed.content,
-      recreates: removed.support?.recreates,
-    },
-  ]);
   state.items.splice(idx, 1);
   return {
     applied: { op: "delete", id: delta.id, reason: delta.reason },
@@ -343,6 +343,14 @@ function applyOne(delta: Delta, actorModel?: string, opts?: ApplyOptions): Appli
     // are captured HERE — the audit is the only place a deleted foreign item
     // stays attributable.
     op: { op: "delete", id: delta.id, owner: removed.ownerModel, audience: audienceOf(removed) },
+    // Tombstone input; applyDeltas records it after persist (issue #68).
+    removal: [
+      {
+        kind: removed.kind,
+        content: removed.content,
+        recreates: removed.support?.recreates,
+      },
+    ],
   };
 }
 
@@ -443,6 +451,11 @@ export function applyDeltas(
     version = versionBefore;
     throw err;
   }
+  // The batch landed on the branch: NOW the deletes become tombstones. Before
+  // this, a failed persist left them recorded for items that were rolled back
+  // into existence, and a later near-identical create inherited a recreate
+  // count from a delete that never happened (issue #68).
+  for (const r of results) if (r.removal) recordRemoval(r.removal);
   return results.map((r) => r.applied);
 }
 
