@@ -10,6 +10,15 @@ the git tags (`git tag -l`) and the [GitHub release history](https://github.com/
 
 ## [Unreleased]
 
+### Changed
+
+- **`engines.node` is now `>=22.19.0`** (was `>=20.0.0`). The locked dependencies,
+  among them `@earendil-works/pi-coding-agent`, `pi-ai` and `pi-agent-core`, require
+  Node 22.19 or newer. An install on Node 20 now fails with a clear message instead of
+  breaking at run time.
+
+## [0.30.1] - 2026-12-31
+
 ### Fixed
 
 - **Stopping the viewer during a start now waits for that start.** `stopViewerServer()`
@@ -20,13 +29,6 @@ the git tags (`git tag -l`) and the [GitHub release history](https://github.com/
   start on a taken port stopped the healthy previous server before it tried to
   listen. The previous server is now retired only after the new one is bound and
   put back on failure.
-
-### Changed
-
-- **`engines.node` is now `>=22.19.0`** (was `>=20.0.0`). The locked dependencies,
-  among them `@earendil-works/pi-coding-agent`, `pi-ai` and `pi-agent-core`, require
-  Node 22.19 or newer. An install on Node 20 now fails with a clear message instead of
-  breaking at run time.
 
 ## [0.30.0] - 2026-12-30
 
