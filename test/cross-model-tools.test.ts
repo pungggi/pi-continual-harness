@@ -1236,7 +1236,8 @@ describe("/harness share — registration, completions, command description (iss
 
   it("the command description names share (and list, which was missing)", () => {
     expect(HARNESS_COMMAND_DESCRIPTION).toContain("adopt · share · prune");
-    expect(HARNESS_COMMAND_DESCRIPTION).toContain("status · list · adopt");
+    // 0.30.0: `serve` sits between `list` and `adopt` in the same list.
+    expect(HARNESS_COMMAND_DESCRIPTION).toContain("status · list · serve · adopt");
     // The tail is text, not the NaN of a stray unary plus (review of PR #59).
     expect(HARNESS_COMMAND_DESCRIPTION).toContain(
       "profiles — subcommands autocomplete as you type)",

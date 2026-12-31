@@ -46,6 +46,12 @@ export function audienceOf(item: Pick<HarnessItem, "audience">): Audience {
   return item.audience === "shared" ? "shared" : DEFAULT_AUDIENCE;
 }
 
+/** The one sentence every surface shows while cross-model items are switched
+ *  off (`crossModel.enabled: false`): `/harness share` prefixes it with its
+ *  name, the store viewer's `move` action answers 409 with it verbatim. */
+export const CROSS_MODEL_DISABLED_MESSAGE =
+  "cross-model items are disabled (crossModel.enabled: false in harness.json) — nothing is shared until it is enabled.";
+
 // ---- model groups (issue #51, part 2) ----------------------------------------
 
 /** One resolved model group: a set of binding keys that share ONE harness of

@@ -47,6 +47,9 @@ describe("extension factory registration", () => {
     // (session_start applies through the lifecycle handler, the per-run
     // re-filter through the one before_agent_start handler above).
     expect(handlers.get("model_select")).toHaveLength(1);
+    // 0.30.0: the store viewer closes its loopback socket when the runtime
+    // goes away (quit, reload, new/resume/fork).
+    expect(handlers.get("session_shutdown")).toHaveLength(1);
     // Exactly the TURN_END_CHAIN, in order.
     expect(handlers.get("turn_end")).toHaveLength(TURN_END_CHAIN.length);
     expect([...tools.keys()].sort()).toEqual(["harness_list", "harness_mutate", "model_profile"]);

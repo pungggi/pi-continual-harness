@@ -17,6 +17,74 @@ the git tags (`git tag -l`) and the [GitHub release history](https://github.com/
   Node 22.19 or newer. An install on Node 20 now fails with a clear message instead of
   breaking at run time.
 
+## [0.30.0] - 2026-12-30
+
+### Added
+
+- **`/harness serve`: a local store viewer with write access.** The command
+  starts an HTTP server inside the running pi session and prints its URL
+  (`http://127.0.0.1:<port>`; pi offers extensions no hook that opens a
+  browser). The page lists the live store with search, filters, six sort
+  orders, grouping and a detail row per item.
+  - Flags: `--port <n>` (0 lets the OS pick), `--host` (`127.0.0.1` is the
+    only value it binds), `--durable` (read-only rows from every project's
+    layer file, with approximate dates), `--include-inactive`,
+    `--no-evidence`, `--no-open`.
+  - Write actions. Each is one audited `applyDeltas` batch over the session's
+    own persistence (a `harness-state` entry with its `MutationAudit`, undone
+    by `/tree`): **keep** / **drop** (importance ±0.1, counted in
+    `keeps` / `drops`), **edit** (content only: evidence and trust are
+    unchanged), **move** (audience `shared` or `model`, optional owner model;
+    refused with 409 while `crossModel.enabled` is `false`), **delete**
+    (agent-authored items only: an owner-authored item is refused with 403
+    and a pointer to drop it from a session).
+  - Loopback only. The server binds `127.0.0.1` and every request's `Host`
+    header must name it (the DNS-rebinding guard). A write needs
+    `Content-Type: application/json` and a same-origin or absent `Origin`,
+    bodies are capped at 64 KiB and validated field by field, and no GET
+    mutates.
+  - `/harness serve stop` shuts the server down; the `session_shutdown` hook
+    closes it when the session ends. A second `/harness serve` while one
+    runs reuses it and repeats its URL.
+  - New modules `src/viewer.ts`, `src/viewer-page.ts` and `src/serve.ts`, each
+    held at 100 % statement coverage.
+
+### Fixed
+
+Hardening from the independent review of the viewer (all with a regression
+ test that fails without the fix):
+
+- **A crafted durable id no longer breaks the viewer.** An id whose base36
+  milliseconds lie beyond what a JS `Date` holds reached `new Date(ms)` and
+  threw `RangeError`, which answered `GET /api/items?group=date-day` with 500
+  and broke the page's day grouping. `extractIdTimestamp` now bounds the value
+  (and a layer file's mtime is bounds-checked the same way).
+- **An oversized request body is drained only up to a cap.** Past the 64 KiB
+  action limit the rest of the body was read without end, so a hostile local
+  stream could pin the handler until the socket timed out. The drain stops at
+  `MAX_DRAIN_BYTES` (256 KiB surplus), the request's listeners are released,
+  and the client gets its 413 over a connection that is then closed, so a
+  keep-alive client cannot read the unread body as its next request.
+- **Two overlapping starts share one server.** A double Enter or key repeat
+  could issue two `/harness serve` before the first had registered its handle;
+  the second then replaced a server that was never recorded, leaving a port
+  that could not be stopped. A start now holds a lock and the second caller
+  gets the same server.
+- **A direct `close()` clears the running-server handle.** A caller that closed
+  the viewer's handle directly left the next `/harness serve` reporting a URL
+  that no longer listened.
+- **A query string keeps a raw `?`.** `split("?", 2)` cut a search like
+  `q=a?b` down to `a`.
+- **A doubled `--host` or `--port` is refused.** A doubled `--host` started
+  the viewer silently on the first address. A doubled `--port` with two
+  different values was already caught as an unexpected argument, but the SAME
+  port twice slipped through. Both flags are now invalid when given twice.
+- **`move` accepts exactly one slash in a model key.** The key pattern let
+  `a/b/c` through although its contract says `provider/id`.
+- **An importance read from a layer file is clamped to [0,1]** with the live
+  store's own clamp, instead of reaching the page as a distorted bar and
+  skewing the importance sorts.
+
 ## [0.29.2] — 2026-12-27
 
 ### Fixed

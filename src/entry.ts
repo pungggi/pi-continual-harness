@@ -97,6 +97,13 @@ export default function continualHarness(pi: ExtensionAPI): void {
     ),
   );
 
+  // The store viewer (/harness serve) holds a loopback socket for as long as
+  // the session runs: close it when the runtime goes away (quit, reload,
+  // new/resume/fork), so no port outlives the session whose store it shows.
+  pi.on("session_shutdown", async () => {
+    await (await import("./serve.js")).stopViewerServer();
+  });
+
   // Injection: the model-binding bridge + the render (see inject.ts).
   pi.on("before_agent_start", async (event, ctx) =>
     (await import("./inject.js")).handleBeforeAgentStart(pi, event, ctx),

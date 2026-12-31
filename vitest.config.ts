@@ -30,6 +30,13 @@ export default defineConfig({
         // Issue #51: the audience predicates are the one visibility rule every
         // surface shares — same bar.
         "src/audience.ts": { statements: 100 },
+        // 0.30.0: the store viewer — its pure half (view model, query language,
+        // action validation) AND its loopback server (request guards, body
+        // cap, the write rules) hold the same bar: a branch without a test
+        // fails here instead of eroding the guards.
+        "src/viewer.ts": { statements: 100 },
+        "src/viewer-page.ts": { statements: 100 },
+        "src/serve.ts": { statements: 100 },
       },
     },
   },

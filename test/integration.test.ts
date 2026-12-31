@@ -742,6 +742,7 @@ describe("/harness command", () => {
       "export-corpus",
       "status",
       "list",
+      "serve",
       "prune",
       "profiles",
       "keep",

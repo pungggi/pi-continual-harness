@@ -156,7 +156,10 @@ function genId(): string {
   return `h_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 }
 
-function clamp(n: number): number {
+/** Clamp an importance to the store's [0,1] range (NaN-safe). Exported for the
+ *  viewer, which renders importance read from hand-editable durable layer files
+ *  and must apply the same bound as the live store. */
+export function clamp(n: number): number {
   // NaN-safe: a non-numeric importance reaching the store (a sloppy direct
   // caller — the tool boundary validates, companion proposers do not go
   // through it) would otherwise compare below the prune floor on the next

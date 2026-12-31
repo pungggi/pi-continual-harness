@@ -427,8 +427,9 @@ Durable I/O and importance hygiene. The command registers argument
 autocomplete (`getArgumentCompletions`): typing `/harness ` opens a filtered
 menu of subcommands with a one-line help each; one level deeper it completes
 flags (`--prune`, `--decay`, `--all`, `--kind`, `--model`, `--from`,
-`--audience`, `--preset`, `--yes`, `-f`, `--scope`), `--kind` / `--model` /
-`--from` / `--audience` / `--preset` / `--scope` values, and
+`--audience`, `--preset`, `--yes`, `-f`, `--scope`, and the `serve` flags),
+`--kind` / `--model` / `--from` / `--audience` / `--preset` / `--scope` values,
+`move` scopes, `serve stop`, and
 `keep`/`drop`/`move`/`propose-issue` item ids straight from the live store.
 Path arguments intentionally get no menu (use editor path completion).
 
@@ -603,6 +604,85 @@ result explains what the store holds instead (kind tallies), and invalid
 `--kind`/`--scope`/`--audience` values — like any unexpected argument — warn
 rather than silently listing unfiltered. The selection/rendering core is pure
 and exported (`selectListItems`/`renderListReport` from `src/list.ts`).
+
+#### `serve [stop] [--port <n>] [--host <h>] [--no-open] [--durable] [--include-inactive] [--no-evidence]`
+
+```
+/harness serve                        # the OS picks a free port; the URL is printed
+/harness serve --port 8765            # listen on 8765 (EADDRINUSE is an error, never a fallback)
+/harness serve --durable              # plus every project's layer file, as read-only rows
+/harness serve --include-inactive     # inactive items too
+/harness serve --no-evidence          # withhold the evidence text from the page
+/harness serve stop                   # shut the running viewer down
+```
+
+The store viewer (0.30.0): a small HTTP server inside the running session,
+reachable on `127.0.0.1` only, that renders the store as one page in a
+browser. `GET /` is the page, `GET /api/items` the view model, and
+`POST /api/action` the one write path. The command prints the URL and sets
+the footer status `viewer <url> (/harness serve stop)`. pi offers extensions
+no hook that opens a browser, so open the URL yourself; `--no-open` is
+accepted and changes nothing today.
+
+**Why a server and not a static file.** The page can write back. That is the
+whole point of this design: a file on disk could show the store, but every
+edit would then need a hand-written delta. Here a button click is one
+`applyDeltas` batch over the session's own `makePersist`, so the change
+lands on the session branch as an audited `harness-state` entry, exactly
+where `/harness keep` or `/harness move` puts it, and `/tree` undoes it.
+
+The page offers:
+
+- **Search** (id, content, evidence, owner, project, check, topic), filters
+  for kind, scope, project, audience, model, trust, status and source, six
+  sort orders and grouping by topic, kind, scope, model, audience or day.
+  The view lives in the URL, so a reload keeps it and a link reproduces it.
+- **A detail row per item**: full text, evidence, check, support counters,
+  timestamps, and for a durable row its layer.
+- **Keep** / **Drop**: importance ±0.1, counted in `keeps` / `drops`, the
+  same effect as `/harness keep|drop`.
+- **Edit**: the content only. Evidence is never editable from the page, and
+  the trust class does not move: the viewer is an owner surface and passes no
+  actor and no `authoredBy`, so `applyOne` leaves `provenance` exactly as it
+  was (a trusted item stays trusted, an agent-authored one stays unverified).
+- **Move**: the audience (`shared` / `model`) and, optionally, the owner
+  model. While `crossModel.enabled` is `false` the page hides the button and
+  the API answers 409 with the sentence `/harness share` shows.
+- **Delete**: agent-authored items only. For an owner-authored item the
+  button is disabled and the API answers 403 with a note to drop it from a
+  session instead, so no click in a browser tab removes a trusted note.
+
+Guards on every request (all pinned by `test/serve.test.ts`):
+
+- **Binding**: `127.0.0.1` only. `--host` accepts that one value and refuses
+  every other, loopback names included.
+- **Host header**: `127.0.0.1:<port>`, `localhost:<port>` or `[::1]:<port>`
+  of this server, nothing else. A page on another origin that resolves its
+  own name to the loopback address still sends that name, and gets 403.
+- **Writes**: `Content-Type: application/json`, an `Origin` equal to
+  `http://<host>` or none, at most 64 KiB, no unknown field, a known action.
+  A cross-site form post fails the content type; a cross-origin fetch fails
+  the preflight it would need.
+- **Reads**: no GET mutates. Durable-only rows answer 405 to every action.
+- **Page**: `default-src 'none'; script-src 'unsafe-inline'; style-src
+  'unsafe-inline'; connect-src 'self'` (as a header and a meta), item text
+  rendered through `textContent` only.
+
+`--durable` reads the layer files once, at start: the global file and every
+`<slug>.md` of the project directory. An item the live store does not hold
+appears as a read-only row with an approximate date (decoded from its id,
+else the file's mtime); a live item always wins over its durable copy. Run
+`/harness serve stop` and `serve` again to see a later `/harness export`. An
+unreadable layer is skipped and reported in a warning.
+
+Two rules about the server itself:
+
+- **One per session.** A second `/harness serve` while one runs reuses it,
+  repeats its URL and says that the new flags were ignored. Stop it first to
+  change them.
+- **It ends with the session.** `session_shutdown` (quit, reload, new,
+  resume, fork) closes the socket, and `/harness serve stop` closes it on
+  demand. The port is free once the command answers.
 
 #### `export [path]`
 

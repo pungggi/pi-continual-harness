@@ -3,6 +3,11 @@
 //   /harness status [path]               counts + durable layer presence/mtime
 //   /harness list [-f] [--kind] [--scope] [--audience]
 //                                         read items: compact rows, -f = full text
+//   /harness serve [--port <n>] [--durable] [--include-inactive] [--no-evidence]
+//                  [--host <h>] [--no-open]
+//                                         store viewer in the browser: read
+//                                         + keep/drop/edit/move/delete, on
+//                                         127.0.0.1 only (`serve stop` ends it)
 //   /harness profiles                   model profiles + the one in effect
 //     profiles put <key> <json>         store the profile of a key (human form)
 //     profiles delete <key>             delete the profile of a key
@@ -72,7 +77,7 @@ import { AUDIENCE_VALUES, KEEP_DROP_BUMP, KIND_LABEL, KIND_ORDER } from "./types
 import type { Audience, Delta, HarnessItem } from "./types.js";
 import { MAX_DELTAS } from "./schemas.js";
 import { branchEntries, resolveBindingKey } from "./vmodel.js";
-import { audienceOf, groupOf, type ModelGroups } from "./audience.js";
+import { audienceOf, CROSS_MODEL_DISABLED_MESSAGE, groupOf, type ModelGroups } from "./audience.js";
 import { buildCorpus } from "./corpus.js";
 import { buildStatusReport, renderStatusReport } from "./status.js";
 import { getInjectionStats } from "./inject.js";
@@ -84,6 +89,13 @@ import { runHarnessCheck } from "./checks.js";
 import { handleSetup, PRESET_COMPLETIONS } from "./setup.js";
 import { buildIssuePrompt, crossPackageCandidates, crossPackageRefs } from "./issues.js";
 import { executeModelProfile, renderProfilesReport } from "./profile-runtime.js";
+import {
+  getViewerServer,
+  loadDurableLayers,
+  startViewerServer,
+  stopViewerServer,
+  VIEWER_BIND_HOST,
+} from "./serve.js";
 
 /** One row of the /harness subcommand menu (label = name, value = name). */
 interface CompletionEntry {
@@ -109,6 +121,11 @@ const SUBCOMMANDS: CompletionEntry[] = [
   {
     name: "list",
     description: "Read items: compact rows, -f for full text (--kind/--scope/--audience filter)",
+  },
+  {
+    name: "serve",
+    description:
+      "Store viewer in the browser: read + keep/drop/edit/move/delete, 127.0.0.1 only (serve stop ends it)",
   },
   { name: "prune", description: "Decay & prune inactive items (--decay <days>)" },
   {
@@ -204,6 +221,23 @@ const FLAGS: Record<string, CompletionEntry[]> = {
     { name: "--preset", description: "Apply one preset: quiet | recommended | power" },
     { name: "--yes", description: "Scripted consent — skip every confirm prompt" },
   ],
+  serve: [
+    { name: "--port", description: "Port to listen on, 0-65535 (0, the default: the OS picks)" },
+    {
+      name: "--host",
+      description: `Address to bind: ${VIEWER_BIND_HOST} only (every other value is refused)`,
+    },
+    {
+      name: "--no-open",
+      description: "Do not open the viewer in a browser (a no-op today: pi offers no hook)",
+    },
+    {
+      name: "--durable",
+      description: "Also show the durable layer files of every project, read-only",
+    },
+    { name: "--include-inactive", description: "Show inactive items too" },
+    { name: "--no-evidence", description: "Withhold the evidence text from the page" },
+  ],
 };
 
 // preview() lives in src/list.ts (shared with /harness list rows).
@@ -239,6 +273,8 @@ function completions(argumentPrefix: string) {
   if (before.length === 0) return filterSubcommands(last.toLowerCase());
 
   const sub = before[0]!.toLowerCase();
+  // `/harness serve stop` takes nothing further: no flag menu after it.
+  if (sub === "serve" && before.includes("stop")) return null;
   const values = completeFlagValue(sub, before.at(-1)!, last, before, fresh);
   if (values !== null) return values;
   return completePositional(sub, last, before);
@@ -301,6 +337,11 @@ function completeFlagValue(
     );
   }
 
+  // A fresh token right after a value flag with no menu of its own (--port,
+  // --host) is that flag's VALUE: offering the other flags here would emit a
+  // row the editor cannot use.
+  if (fresh && (ARG_SPECS[sub]?.value ?? []).includes(prev)) return null;
+
   // Flag NAME completion ("-" prefix, or a fresh token for flag-taking subs —
   // the "-" prefix also matches short flags like list's -f). A fresh
   // --kind/--scope/--model value was already completed above (early
@@ -333,6 +374,9 @@ function completePositional(
   last: string,
   before: string[],
 ): ReturnType<typeof filterValues> {
+  // The token being typed is the VALUE of a value flag (--port, --decay):
+  // never a positional, so no id or keyword menu here.
+  if ((ARG_SPECS[sub]?.value ?? []).includes(before.at(-1) ?? "")) return null;
   if (sub === "keep" || sub === "drop" || sub === "move" || sub === "propose-issue") {
     const positionals = before.slice(1).filter((t) => !t.startsWith("--"));
     // move takes a second positional: the target scope.
@@ -365,6 +409,16 @@ function completePositional(
         description: `${i.kind} · ${preview(i.content)}`,
       }));
     return items.length > 0 ? items : null;
+  }
+  // serve takes one positional, `stop` (its other arguments are flags).
+  if (sub === "serve") {
+    return before.includes("stop")
+      ? null
+      : filterValues(
+          [{ value: "stop", description: "Shut the running viewer down" }],
+          last,
+          before,
+        );
   }
   // Everything else is a path/number/free-text argument — no menu.
   return null;
@@ -468,6 +522,9 @@ export async function runHarnessCommand(
     case "list":
       await handleList(ctx, rest);
       return;
+    case "serve":
+      await handleServe(pi, ctx, rest);
+      return;
     case "profiles":
       await handleProfiles(ctx);
       return;
@@ -529,6 +586,12 @@ const ARG_SPECS: Record<string, ArgSpec> = {
   check: { maxPositionals: 1, positionalName: "item id" },
   "propose-issue": { maxPositionals: 1, positionalName: "item id" },
   profiles: {},
+  serve: {
+    bool: ["--no-open", "--durable", "--include-inactive", "--no-evidence"],
+    value: ["--port", "--host"],
+    maxPositionals: 1,
+    positionalName: "stop",
+  },
 };
 
 /** Enforce `sub`'s argument grammar: every token must be a known flag, a
@@ -600,11 +663,39 @@ function positiveNumberFlagValue(rest: string[], flag: string): number | undefin
   return v !== undefined && !v.startsWith("-") && Number.isFinite(n) && n > 0 ? n : "invalid";
 }
 
+/** Read `--port <n>`: a port number 0-65535 (0 lets the OS pick one). Same
+ *  absent / invalid contract; digits only, so `80eighty` never parses. */
+function portFlagValue(rest: string[], flag: string): number | undefined | "invalid" {
+  const i = rest.indexOf(flag);
+  if (i < 0) return undefined;
+  // The SAME value twice (`--port 8000 --port 8000`) slips past checkRest AND
+  // positionals(): both skip the second `8000` because the value is in the
+  // skip set. Only a count of the flag itself catches it (review round 2).
+  if (flagCount(rest, flag) > 1) return "invalid";
+  const v = rest[i + 1];
+  if (v === undefined || !/^\d{1,5}$/.test(v) || Number(v) > 65535) return "invalid";
+  return Number(v);
+}
+
+/** Count how many times a value flag occurs in `rest`. A free-form value
+ *  flag given twice (`--host 127.0.0.1 --host 127.0.0.1`) is NOT caught by
+ *  checkRest: the first occurrence claims its value, the second one is read
+ *  as the value of nothing and still resolves to the FIRST address, so the
+ *  command started silently (review of #67, finding 8). */
+function flagCount(rest: string[], flag: string): number {
+  let n = 0;
+  for (const r of rest) if (r === flag) n++;
+  return n;
+}
+
 /** Read `--flag <freeform-value>` (e.g. --model, whose values are not
- *  enumerable). Same absent / invalid contract; any non-flag token is valid. */
+ *  enumerable). Same absent / invalid contract; any non-flag token is valid.
+ *  Given twice, the flag is invalid: silently using the first value is never
+ *  what the user meant. */
 function stringFlagValue(rest: string[], flag: string): string | undefined | "invalid" {
   const i = rest.indexOf(flag);
   if (i < 0) return undefined;
+  if (flagCount(rest, flag) > 1) return "invalid";
   const v = rest[i + 1];
   return v !== undefined && !v.startsWith("-") ? v : "invalid";
 }
@@ -1315,10 +1406,7 @@ async function handleShare(
   // neither mode could keep its promise — say so instead of reporting a
   // share that injects nowhere (the pre-0.26 isolation has no share).
   if (!(config.crossModel ?? DEFAULT_CROSS_MODEL).enabled) {
-    ctx.ui.notify(
-      "/harness share: cross-model items are disabled (crossModel.enabled: false in harness.json) — nothing is shared until it is enabled.",
-      "warning",
-    );
+    ctx.ui.notify(`/harness share: ${CROSS_MODEL_DISABLED_MESSAGE}`, "warning");
     return;
   }
   const items = getState().items;
@@ -1613,6 +1701,121 @@ async function handleProfileWrite(
     return;
   }
   ctx.ui.notify(body, "info");
+}
+
+/** Footer status key of the viewer. Its own, so another subcommand clearing
+ *  the "harness" status does not wipe the URL of a running viewer. */
+const VIEWER_STATUS_KEY = "harness-viewer";
+
+/** `/harness serve [stop] [--port <n>] [--host <h>] [--no-open] [--durable]
+ *  [--include-inactive] [--no-evidence]` (0.30.0) — the store viewer: a
+ *  loopback-only HTTP server inside this session (src/serve.ts). Thin glue:
+ *  flag parsing, the one-server-per-session rule, and the notify lines.
+ *
+ *  Invalid flags and values warn instead of silently falling back (the rule
+ *  every subcommand follows). `--host` is validated but cannot widen
+ *  anything: the viewer binds 127.0.0.1, period. pi gives extensions no
+ *  hook that opens a browser, so the URL is only printed; `--no-open` is
+ *  accepted so the documented command line stays stable.
+ *
+ *  A second `/harness serve` while one runs REUSES the running server and
+ *  repeats its URL — the flags of the second call are ignored and the message
+ *  says so. Reuse never leaves a half-closed socket or a tab pointing at a
+ *  dead port behind; `/harness serve stop` comes first to change flags. */
+async function handleServe(
+  pi: ExtensionAPI,
+  ctx: ExtensionCommandContext,
+  rest: string[],
+): Promise<void> {
+  const positional = positionals(rest, ["--port", "--host"])[0];
+  if (positional !== undefined && positional !== "stop") {
+    ctx.ui.notify(
+      `/harness serve: unexpected argument: ${positional} — the only positional is \`stop\`.`,
+      "warning",
+    );
+    return;
+  }
+  const port = portFlagValue(rest, "--port");
+  if (port === "invalid") {
+    ctx.ui.notify(
+      "/harness serve: --port expects a port number, 0-65535 (0 lets the OS pick).",
+      "warning",
+    );
+    return;
+  }
+  const hostFlag = stringFlagValue(rest, "--host");
+  if (hostFlag === "invalid") {
+    ctx.ui.notify(
+      `/harness serve: --host expects an address (${VIEWER_BIND_HOST} is the only one it binds).`,
+      "warning",
+    );
+    return;
+  }
+  if (hostFlag !== undefined && hostFlag !== VIEWER_BIND_HOST) {
+    ctx.ui.notify(
+      `/harness serve: refusing to bind to "${hostFlag}" — the viewer binds the loopback address ${VIEWER_BIND_HOST} only, and no flag widens that.`,
+      "warning",
+    );
+    return;
+  }
+  if (positional === "stop") {
+    const stopped = await stopViewerServer();
+    ctx.ui.setStatus(VIEWER_STATUS_KEY, undefined);
+    ctx.ui.notify(
+      stopped ? "Store viewer stopped." : "/harness serve stop: no viewer is running.",
+      stopped ? "info" : "warning",
+    );
+    return;
+  }
+  const running = getViewerServer();
+  if (running) {
+    ctx.ui.notify(
+      `Store viewer already running at ${running.url} (started with: ${running.flags.join(" ") || "no flags"}). The flags of this call were ignored — run /harness serve stop first to change them.`,
+      "warning",
+    );
+    return;
+  }
+  ctx.ui.setStatus(VIEWER_STATUS_KEY, "Starting store viewer…");
+  try {
+    const config = await loadConfig();
+    // Durable layers are read ONCE, here: the viewer shows what the files
+    // hold at start. /harness export in any session changes them; restart
+    // the viewer to see that.
+    const durable = rest.includes("--durable")
+      ? await loadDurableLayers(defaultLayerPaths())
+      : undefined;
+    const server = await startViewerServer({
+      persist: makePersist(pi),
+      slug: projectSlug(ctx.cwd),
+      ...(port !== undefined ? { port } : {}),
+      includeInactive: rest.includes("--include-inactive"),
+      includeEvidence: !rest.includes("--no-evidence"),
+      ...(durable ? { durable } : {}),
+      crossModelEnabled: (config.crossModel ?? DEFAULT_CROSS_MODEL).enabled,
+      flags: rest,
+      onError: (message) => ctx.ui.notify(message, "error"),
+    });
+    ctx.ui.setStatus(VIEWER_STATUS_KEY, `viewer ${server.url} (/harness serve stop)`);
+    const lines = [
+      `Store viewer: ${server.url} — open it in a browser (pi gives extensions no hook that opens one). Writes go through this session's store: audited, and /tree undoes them.`,
+    ];
+    if (server.flags.length > 0) lines.push(`Flags: ${server.flags.join(" ")}.`);
+    if (durable && durable.layers.length > 0) {
+      lines.push(
+        `Durable layers (read-only rows, read at start): ${durable.layers.length} file(s).`,
+      );
+    }
+    ctx.ui.notify(lines.join("\n"), "info");
+    if (server.readErrors.length > 0) {
+      ctx.ui.notify(
+        `Store viewer: ${server.readErrors.length} durable layer file(s) could not be read and are not shown: ${server.readErrors.map((e) => `${e.path} (${e.error})`).join("; ")}.`,
+        "warning",
+      );
+    }
+  } catch (err) {
+    ctx.ui.setStatus(VIEWER_STATUS_KEY, undefined);
+    ctx.ui.notify(`/harness serve failed: ${(err as Error).message}`, "error");
+  }
 }
 
 async function handleStatus(ctx: ExtensionCommandContext): Promise<void> {
