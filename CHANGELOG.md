@@ -19,6 +19,12 @@ the git tags (`git tag -l`) and the [GitHub release history](https://github.com/
   been printed. The check is now repeated right before the start; the running
   viewer is reported and this call's flags are ignored, as with a second
   `/harness serve` at any later time (#72).
+- **A delete whose persistence fails no longer leaves a tombstone.** The
+  tombstone was recorded inside the delta, before the batch persisted. A
+  `persist` that then threw rolled the items back into existence but kept the
+  tombstone, so a later near-identical `create` inherited a recreate count from
+  a delete that never happened. Deletes through `applyDeltas` are now
+  tombstoned only after the batch has landed on the branch (#68).
 
 ### Changed
 
