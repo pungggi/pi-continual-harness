@@ -10,6 +10,13 @@ the git tags (`git tag -l`) and the [GitHub release history](https://github.com/
 
 ## [Unreleased]
 
+### Changed
+
+- **`engines.node` is now `>=22.19.0`** (was `>=20.0.0`). The locked dependencies,
+  among them `@earendil-works/pi-coding-agent`, `pi-ai` and `pi-agent-core`, require
+  Node 22.19 or newer. An install on Node 20 now fails with a clear message instead of
+  breaking at run time.
+
 ## [0.30.0] - 2026-12-30
 
 ### Added
@@ -77,13 +84,6 @@ Hardening from the independent review of the viewer (all with a regression
 - **An importance read from a layer file is clamped to [0,1]** with the live
   store's own clamp, instead of reaching the page as a distorted bar and
   skewing the importance sorts.
-
-### Changed
-
-- **`engines.node` is now `>=22.19.0`** (was `>=20.0.0`). The locked dependencies,
-  among them `@earendil-works/pi-coding-agent`, `pi-ai` and `pi-agent-core`, require
-  Node 22.19 or newer. An install on Node 20 now fails with a clear message instead of
-  breaking at run time.
 
 ## [0.29.2] — 2026-12-27
 
