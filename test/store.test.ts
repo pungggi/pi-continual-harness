@@ -19,6 +19,7 @@ import {
   importDurableLayers,
   IMPORTANCE_FLOOR,
   listItems,
+  MAX_DATE_MS,
   mergeSupport,
   modelKey,
   parseDurable,
@@ -271,6 +272,67 @@ describe("reconstruct", () => {
     reconstruct(entries);
     expect(getState().items.map((i) => i.id)).toEqual(["h_ok"]);
   });
+
+  // Issue #71: a FINITE timestamp beyond the JS Date range (1e300) used to
+  // pass `Number.isFinite` and later threw RangeError in `toISOString()` (a
+  // 500 on /api/items?group=date-day and a broken viewer page). Such a value
+  // needs a hand-edited snapshot; the store now falls back to `now` for it.
+  it("falls back to now for a timestamp beyond the Date range, and keeps a sane one", () => {
+    const before = Date.now();
+    const entries = [
+      {
+        type: "custom",
+        customType: "harness-state",
+        data: {
+          state: {
+            items: [
+              {
+                id: "h_huge",
+                kind: "memory",
+                content: "huge",
+                evidence: "e",
+                importance: 0.5,
+                active: true,
+                createdAt: 1e300,
+                updatedAt: 1e300,
+              },
+              {
+                id: "h_neg",
+                kind: "memory",
+                content: "negative",
+                evidence: "e",
+                importance: 0.5,
+                active: true,
+                createdAt: -5,
+                updatedAt: -5,
+              },
+              {
+                id: "h_ok",
+                kind: "memory",
+                content: "sane",
+                evidence: "e",
+                importance: 0.5,
+                active: true,
+                createdAt: 1_700_000_000_000,
+                updatedAt: 1_700_000_000_000,
+              },
+            ],
+          },
+        },
+      },
+    ];
+    reconstruct(entries);
+    const byId = Object.fromEntries(getState().items.map((i) => [i.id, i]));
+    for (const id of ["h_huge", "h_neg"]) {
+      const item = byId[id]!;
+      expect(item.createdAt).toBeGreaterThanOrEqual(before);
+      expect(item.updatedAt).toBeGreaterThanOrEqual(before);
+      // The property the viewer relies on: the value is a real time.
+      expect(() => new Date(item.updatedAt).toISOString()).not.toThrow();
+    }
+    expect(byId.h_ok!.createdAt).toBe(1_700_000_000_000);
+    expect(byId.h_ok!.updatedAt).toBe(1_700_000_000_000);
+  });
 });
 
 describe("listItems", () => {
@@ -474,6 +536,12 @@ describe("support durable round-trip (renderSupport / parseSupport / durable fil
     // Tolerant: garbage tokens and zero/negative numbers degrade to omission.
     expect(parseSupport("citations=abc keeps=0 drops=-2 wat")).toBeUndefined();
     expect(parseSupport("last-cited=not-a-date")).toBeUndefined();
+    // Issue #71: the support times share the store's Date bound. The last
+    // representable instant is kept, anything beyond is omitted (Date.parse
+    // already yields NaN there; the explicit bound makes that a contract).
+    expect(parseSupport("last-cited=+275760-09-13T00:00:00.000Z")!.lastCitedAt).toBe(MAX_DATE_MS);
+    expect(parseSupport("last-check=+275760-09-14T00:00:00.000Z")).toBeUndefined();
+    expect(parseSupport("last-check=-000001-01-01T00:00:00.000Z")).toBeUndefined();
   });
 
   it("export carries a support: sub-line; re-import after delete restores it", async () => {

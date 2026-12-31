@@ -17,6 +17,19 @@ the git tags (`git tag -l`) and the [GitHub release history](https://github.com/
   Node 22.19 or newer. An install on Node 20 now fails with a clear message instead of
   breaking at run time.
 
+## [0.30.2] - 2026-12-31
+
+### Fixed
+
+- **A snapshot timestamp beyond the `Date` range no longer breaks the viewer.**
+  `normalizeItem` accepted any finite number as `createdAt` / `updatedAt`; `1e300`
+  is finite, and `new Date(1e300).toISOString()` throws `RangeError`. That
+  500ed `GET /api/items?group=date-day` and broke the page's day grouping. Such
+  a value now degrades to `now`. The `Date` bound (`MAX_DATE_MS`) lives in the
+  store and is shared with the viewer's id-prefix date, and the durable
+  `support:` times are held to it as well. Needs a hand-edited or corrupted
+  snapshot (#71).
+
 ## [0.30.1] - 2026-12-31
 
 ### Fixed

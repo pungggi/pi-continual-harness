@@ -5,7 +5,7 @@
 
 import { describe, expect, it } from "vitest";
 import type { Delta, HarnessItem } from "../src/types.js";
-import { parseDurable } from "../src/store.js";
+import { getState, parseDurable, reconstruct } from "../src/store.js";
 import {
   appliedForViewer,
   buildViewerItems,
@@ -663,6 +663,43 @@ describe("groupViewerItems", () => {
     expect(groupViewerItems(crafted, "date-day")[0]!.key).toBe(
       new Date(NOW).toISOString().slice(0, 10),
     );
+  });
+
+  // Issue #71, the LIVE side of the same bug: a snapshot timestamp beyond the
+  // Date range (1e300, still finite) reached `new Date(ms).toISOString()` and
+  // threw RangeError -> 500 on /api/items?group=date-day. normalizeItem bounds
+  // such a value before it becomes a store item, and no other write path takes
+  // a caller-supplied time (every store write uses Date.now()). So the viewer
+  // only ever sees sane times. This test goes THROUGH the store to prove it.
+  it("date-day grouping never sees an out-of-range time from a live item", () => {
+    reconstruct([
+      {
+        type: "custom",
+        customType: "harness-state",
+        data: {
+          state: {
+            items: [
+              {
+                id: "h_live_71",
+                kind: "memory",
+                content: "huge time",
+                evidence: "e",
+                importance: 0.5,
+                active: true,
+                createdAt: 1e300,
+                updatedAt: 1e300,
+              },
+            ],
+          },
+        },
+      },
+    ]);
+    const live = getState().items.find((i) => i.id === "h_live_71")!;
+    const rows = buildViewerItems([live], []);
+    expect(() => groupViewerItems(rows, "date-day")).not.toThrow();
+    expect(() => new Date(rows[0]!.dateValue).toISOString()).not.toThrow();
+    // This file shares one store module: leave it as this test found it.
+    reconstruct([]);
   });
 
   it("accepts an empty listing", () => {

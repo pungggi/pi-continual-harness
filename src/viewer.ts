@@ -28,7 +28,7 @@ import type {
   Provenance,
   SupportInfo,
 } from "./types.js";
-import { clamp, type ParsedItem, type ScopeInfo } from "./store.js";
+import { clamp, MAX_DATE_MS, type ParsedItem, type ScopeInfo } from "./store.js";
 
 /** Char cap of the evidence preview a row carries (the full text only on
  *  request — `includeEvidence`, off with `--no-evidence`). */
@@ -257,10 +257,8 @@ export function buildViewerItems(
 
 // ---- dates --------------------------------------------------------------------
 
-/** The largest time a JS `Date` can hold (±8,640,000,000,000,000 ms, about
- *  ±273,790 years). A base36 id that decodes beyond this is not a timestamp
- *  but a crafted value; `new Date(ms).toISOString()` would throw on it. */
-const MAX_DATE_MS = 8_640_000_000_000_000;
+// `MAX_DATE_MS` (the JS `Date` range) comes from store.ts, so the id-prefix date
+// of a durable row and the store's own snapshot timestamps share one bound.
 
 /** Decode the creation time a store id carries: `h_<base36 ms>_<rand>`.
  *  Undefined for anything else (a foreign or id-less bullet), and for a value
