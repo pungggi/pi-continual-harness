@@ -280,8 +280,12 @@ async function readBody(req: IncomingMessage): Promise<unknown> {
   let drained = 0;
   let tooLarge = false;
   let cutOff = false;
-  // Detach the iterator without tearing the socket down: the response must
-  // still reach the client, so `req.destroy()` is NOT an option here.
+  // Leaving the default async iterator early (`break`) destroys the request
+  // stream. That is intended here: the body is cut off and the 413 goes out
+  // with `Connection: close`. A raw-socket probe against 0.30.0 (6/6 runs, 1 MiB
+  // eager writer) showed the 413 always arrives before the reset, so
+  // `destroyOnReturn:false` is NOT needed; the post-release review's ECANCELED
+  // came from Node's http client discarding a received answer on reset.
   const iterator = req[Symbol.asyncIterator]();
   try {
     for (;;) {
@@ -485,8 +489,14 @@ export function getViewerServer(): ViewerServer | undefined {
   return running;
 }
 
-/** Stop the running server (idempotent). Returns whether one was running. */
+/** Stop the running server (idempotent). Returns whether one was running.
+ *
+ *  A start that is still in flight counts as running: without this, a stop
+ *  during `listen()` returned false, and the server then registered and
+ *  outlived the session (session_shutdown hit exactly that; post-release
+ *  review of 0.30.0). */
 export async function stopViewerServer(): Promise<boolean> {
+  if (starting) await starting.catch(() => undefined);
   const server = running;
   if (!server) return false;
   running = undefined;
@@ -514,8 +524,11 @@ export async function startViewerServer(options: ViewerServerOptions): Promise<V
 }
 
 async function startViewerServerUnlocked(options: ViewerServerOptions): Promise<ViewerServer> {
-  // At most one viewer per session: a second start replaces the first.
-  await stopViewerServer();
+  // The previous server, if any, is closed only AFTER the new one is bound: a
+  // replacement that fails (`--port` taken) must not take the healthy viewer
+  // down with it (post-release review of 0.30.0).
+  const previous = running;
+  running = undefined;
   const layers = options.durable?.layers ?? [];
   const readErrors = options.durable?.readErrors ?? [];
   const sourceOptions: ViewerSourceOptions = {
@@ -544,13 +557,20 @@ async function startViewerServerUnlocked(options: ViewerServerOptions): Promise<
   const server = createServer((req, res) => {
     void handle(req, res, ctx);
   });
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(ctx.port, VIEWER_BIND_HOST, () => {
-      server.off("error", reject);
-      resolve();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(ctx.port, VIEWER_BIND_HOST, () => {
+        server.off("error", reject);
+        resolve();
+      });
     });
-  });
+  } catch (err) {
+    // The replacement could not bind: put the healthy previous server back
+    // in charge, so the session keeps a viewer it can still stop.
+    running = previous;
+    throw err;
+  }
   const address = server.address();
   ctx.port = typeof address === "object" && address !== null ? address.port : ctx.port;
   let closing: Promise<void> | undefined;
@@ -573,5 +593,7 @@ async function startViewerServerUnlocked(options: ViewerServerOptions): Promise<
   };
   running = serverHandle;
   options.open?.(serverHandle.url);
+  // Now that the new server listens, retire the old one.
+  await previous?.close();
   return serverHandle;
 }
